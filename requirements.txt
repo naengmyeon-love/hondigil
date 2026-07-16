@@ -1,0 +1,13 @@
+# Python 3.14.6에서 검증한 고정 의존성 목록
+asgiref==3.12.1
+Django==6.0.7
+django-cors-headers==4.9.0
+django-filter==26.1
+djangorestframework==3.17.1
+packaging==26.2
+Pillow==12.3.0
+python-dotenv==1.2.2
+sqlparse==0.5.5
+typing_extensions==4.16.0
+tzdata==2026.3
+whitenoise==6.12.0

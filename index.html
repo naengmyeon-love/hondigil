@@ -269,11 +269,12 @@
     // 실제 운영 전 이 설정만 수정하면 개발 기능과 외부 전송을 한곳에서 제어할 수 있습니다.
     const APP_CONFIG = Object.freeze({
       APPS_SCRIPT_URL: '',
-      DEVELOPMENT_MODE: true,
-      ALLOW_LOCATION_TEST: true,
-      ADMIN_ENABLED: true,
+      DJANGO_API_URL: '/api/v1',
+      DEVELOPMENT_MODE: false,
+      ALLOW_LOCATION_TEST: false,
+      ADMIN_ENABLED: false,
       GPS_RADIUS_METERS: 300,
-      DATA_SYNC_ENABLED: false
+      DATA_SYNC_ENABLED: true
     });
 
     // 이 파일에서 사용하는 브라우저 저장 키입니다. 혼디길 데이터만 선택적으로 지울 수 있게 접두사를 통일합니다.
@@ -284,6 +285,7 @@
       EVENTS: 'hondigil:events',
       METRICS: 'hondigil:metrics',
       QUEUE: 'hondigil:sync-queue',
+      PENDING_COMPLETIONS: 'hondigil:pending-completions',
       LAST_RECORD: 'hondigil:last-record-id'
     });
 
@@ -298,7 +300,7 @@
     });
 
     // 외부 API 없이 테스트할 수 있는 제주 샘플 코스입니다.
-    const COURSE_DATA = Object.freeze([
+    let COURSE_DATA = Object.freeze([
       {
         id: 'saryeoni',
         name: '사려니숲 초보길',
@@ -421,7 +423,7 @@
       }
     ]);
 
-    const RESTAURANT_DATA = Object.freeze([
+    let RESTAURANT_DATA = Object.freeze([
       { id:'saryeoni-bapsang', courseIds:['saryeoni','bijarim'], name:'교래 돌담밥상', category:'제주 가정식', distance:'차량 9분', hours:'11:00–19:30', description:'제철 나물과 제주 돼지 수육을 단정하게 내는 작은 마을 식당입니다.', menu:'돔베고기 정식', query:'제주 교래 돌담밥상', lat:33.4364, lng:126.6763 },
       { id:'songdang-noodle', courseIds:['saryeoni','bijarim'], name:'송당 메밀집', category:'메밀 요리', distance:'차량 12분', hours:'10:30–18:00', description:'메밀 향이 또렷한 따뜻한 국수와 담백한 전을 맛볼 수 있습니다.', menu:'제주 메밀국수', query:'제주 송당 메밀국수', lat:33.4710, lng:126.7800 },
       { id:'aewol-sea-table', courseIds:['aewol-handam'], name:'애월 바당식탁', category:'해산물 한식', distance:'도보 8분', hours:'11:30–20:00', description:'한담 바다 가까이에서 제철 생선과 톳 반찬을 내는 소규모 식당입니다.', menu:'옥돔구이 한상', query:'제주 애월 바당식탁', lat:33.4612, lng:126.3123 },
@@ -454,6 +456,10 @@
       elapsedTimer: null,
       toastTimer: null,
       syncInFlight: null,
+      backendAvailable: false,
+      backendProfile: null,
+      csrfToken: '',
+      activitySyncPromise: null,
       pendingConfirmAction: '',
       returnFocus: null
     };
@@ -539,17 +545,25 @@
       const parsedStart = new Date(value.startedAt);
       const normalized = {
         id: String(value.id || createId('activity')),
+        backendActivityId: typeof value.backendActivityId === 'string' ? value.backendActivityId : '',
         courseId: value.courseId,
         startedAt: Number.isNaN(parsedStart.getTime()) ? new Date().toISOString() : parsedStart.toISOString(),
         startVerified: value.startVerified === true,
         finishVerified: value.finishVerified === true,
         photoVerified: value.photoVerified === true,
         photoName: typeof value.photoName === 'string' ? value.photoName : '',
+        startLocation: value.startLocation && Number.isFinite(Number(value.startLocation.latitude)) && Number.isFinite(Number(value.startLocation.longitude))
+          ? Object.assign({}, value.startLocation) : null,
+        finishLocation: value.finishLocation && Number.isFinite(Number(value.finishLocation.latitude)) && Number.isFinite(Number(value.finishLocation.longitude))
+          ? Object.assign({}, value.finishLocation) : null,
+        photoMeta: value.photoMeta && String(value.photoMeta.fileType || '').startsWith('image/') && Number(value.photoMeta.fileSize) > 0
+          ? { requestId:String(value.photoMeta.requestId || createId('verify')), fileType:String(value.photoMeta.fileType), fileSize:Number(value.photoMeta.fileSize) }
+          : null,
         currentStep: value.startVerified === true
           ? (value.photoVerified === true ? (value.finishVerified === true ? 'complete' : 'finish') : 'photo')
           : 'start'
       };
-      if (!value.id || normalized.startedAt !== value.startedAt ||
+      if (!value.id || normalized.backendActivityId !== (value.backendActivityId || '') || normalized.startedAt !== value.startedAt ||
           normalized.startVerified !== value.startVerified ||
           normalized.finishVerified !== value.finishVerified ||
           normalized.photoVerified !== value.photoVerified) {
@@ -617,6 +631,16 @@
         unique.push(record);
       });
       writeStored(STORAGE_KEYS.RECORDS, unique.slice(0, 100));
+    }
+
+    function getPendingCompletions() {
+      const value = readStored(STORAGE_KEYS.PENDING_COMPLETIONS, []);
+      if (!Array.isArray(value)) return [];
+      return value.filter(item => item && typeof item.localRecordId === 'string' && item.activity && item.activity.courseId);
+    }
+
+    function savePendingCompletions(items) {
+      writeStored(STORAGE_KEYS.PENDING_COMPLETIONS, items.slice(-20));
     }
 
     function getEvents() {
@@ -790,7 +814,7 @@
       updateMetricsRollup(event);
       events.push(event);
       saveEvents(events);
-      if (APP_CONFIG.DATA_SYNC_ENABLED && APP_CONFIG.APPS_SCRIPT_URL) {
+      if (APP_CONFIG.DATA_SYNC_ENABLED && (APP_CONFIG.DJANGO_API_URL || APP_CONFIG.APPS_SCRIPT_URL)) {
         const nextQueue = getSyncQueue();
         nextQueue.push(event);
         writeStored(STORAGE_KEYS.QUEUE, nextQueue.slice(-200));
@@ -808,7 +832,10 @@
     }
 
     async function flushEventQueueInternal() {
-      if (!APP_CONFIG.DATA_SYNC_ENABLED || !APP_CONFIG.APPS_SCRIPT_URL || !navigator.onLine) return;
+      const endpoint = state.backendAvailable
+        ? APP_CONFIG.DJANGO_API_URL.replace(/\/$/, '') + '/events/'
+        : APP_CONFIG.APPS_SCRIPT_URL;
+      if (!APP_CONFIG.DATA_SYNC_ENABLED || !endpoint || !navigator.onLine) return;
       // 새 이벤트가 전송 중 추가돼도 덮어쓰지 않도록 매 묶음마다 최신 큐를 다시 읽습니다.
       for (let batchIndex = 0; batchIndex < 10; batchIndex += 1) {
         const queue = getSyncQueue();
@@ -818,9 +845,10 @@
         let failed = false;
         for (const event of batch) {
           try {
-            const response = await fetch(APP_CONFIG.APPS_SCRIPT_URL, {
+            const response = await fetch(endpoint, {
               method: 'POST',
               headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              credentials: state.backendAvailable ? 'include' : 'omit',
               body: JSON.stringify(event)
             });
             if (!response.ok) throw new Error('network-response');
@@ -838,6 +866,365 @@
         // 실패한 요청은 다음 온라인 복귀나 접속 때 같은 requestId로 다시 시도합니다.
         if (failed || preserved.length === 0) return;
       }
+    }
+
+    async function probeDjangoBackend() {
+      if (!APP_CONFIG.DJANGO_API_URL || location.protocol === 'file:') return false;
+      try {
+        const endpoint = APP_CONFIG.DJANGO_API_URL.replace(/\/$/, '') + '/health/';
+        const response = await fetch(endpoint, {
+          method: 'GET',
+          credentials: 'include',
+          headers: { 'Accept': 'application/json' }
+        });
+        const result = await response.json();
+        state.backendAvailable = response.ok && result && result.ok === true;
+      } catch (error) {
+        state.backendAvailable = false;
+      }
+      return state.backendAvailable;
+    }
+
+    function djangoApiUrl(path) {
+      return APP_CONFIG.DJANGO_API_URL.replace(/\/$/, '') + '/' + String(path || '').replace(/^\//, '');
+    }
+
+    async function djangoRequest(path, options) {
+      const requestOptions = options || {};
+      const method = String(requestOptions.method || 'GET').toUpperCase();
+      const headers = Object.assign({ 'Accept':'application/json' }, requestOptions.headers || {});
+      const fetchOptions = { method, headers, credentials:'include' };
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && state.csrfToken) {
+        headers['X-CSRFToken'] = state.csrfToken;
+      }
+      if (Object.prototype.hasOwnProperty.call(requestOptions, 'body')) {
+        headers['Content-Type'] = 'application/json;charset=utf-8';
+        fetchOptions.body = JSON.stringify(requestOptions.body == null ? {} : requestOptions.body);
+      }
+      let response;
+      try {
+        response = await fetch(djangoApiUrl(path), fetchOptions);
+      } catch (error) {
+        state.backendAvailable = false;
+        throw error;
+      }
+      let payload = null;
+      if (response.status !== 204) {
+        const responseText = await response.text();
+        if (responseText) {
+          try { payload = JSON.parse(responseText); } catch (error) { payload = null; }
+        }
+      }
+      if (!response.ok) {
+        const error = new Error(payload && payload.message ? payload.message : '백엔드 요청을 처리하지 못했습니다.');
+        error.status = response.status;
+        error.code = payload && payload.code ? payload.code : 'REQUEST_FAILED';
+        throw error;
+      }
+      return payload;
+    }
+
+    function applyBackendDatasets(payload) {
+      if (Array.isArray(payload.courses) && payload.courses.length && payload.courses.every(course => course && course.id)) {
+        COURSE_DATA = Object.freeze(payload.courses.map(course => Object.freeze(Object.assign({}, course, {
+          start: Array.isArray(course.start) ? course.start.slice(0, 2) : [],
+          end: Array.isArray(course.end) ? course.end.slice(0, 2) : [],
+          route: Array.isArray(course.route) ? course.route.map(point => Array.isArray(point) ? point.slice(0, 2) : point) : [],
+          supplies: Array.isArray(course.supplies) ? course.supplies.slice() : []
+        }))));
+      }
+      if (Array.isArray(payload.restaurants) && payload.restaurants.length && payload.restaurants.every(restaurant => restaurant && restaurant.id)) {
+        RESTAURANT_DATA = Object.freeze(payload.restaurants.map(restaurant => Object.freeze(Object.assign({}, restaurant, {
+          courseIds: Array.isArray(restaurant.courseIds) ? restaurant.courseIds.slice() : []
+        }))));
+      }
+      if (!COURSE_DATA.some(course => course.id === state.selectedCourseId)) {
+        state.selectedCourseId = COURSE_DATA[0].id;
+      }
+    }
+
+    function localUserFromBackend(serverUser, fallbackUser) {
+      const fallback = fallbackUser || {};
+      return {
+        id: String(serverUser.anonymousId || serverUser.id || fallback.id || createId('anon')),
+        nickname: normalizeNickname(serverUser.nickname || fallback.nickname || ''),
+        createdAt: serverUser.createdAt || fallback.createdAt || new Date().toISOString(),
+        lastVisitedAt: serverUser.lastVisitedAt || fallback.lastVisitedAt || new Date().toISOString()
+      };
+    }
+
+    function localActivityFromBackend(serverActivity, existingActivity) {
+      const existing = existingActivity && existingActivity.courseId === serverActivity.courseId ? existingActivity : null;
+      return {
+        id: existing ? existing.id : 'activity_' + serverActivity.id,
+        backendActivityId: String(serverActivity.id),
+        courseId: serverActivity.courseId,
+        startedAt: serverActivity.startedAt || (existing && existing.startedAt) || new Date().toISOString(),
+        startVerified: serverActivity.startVerified === true,
+        finishVerified: serverActivity.finishVerified === true,
+        photoVerified: serverActivity.photoVerified === true,
+        photoName: existing && serverActivity.photoVerified ? existing.photoName : '',
+        startLocation: existing ? existing.startLocation : null,
+        finishLocation: existing ? existing.finishLocation : null,
+        photoMeta: existing ? existing.photoMeta : null,
+        currentStep: serverActivity.currentStep || 'start'
+      };
+    }
+
+    async function syncPendingActivityProgress(localActivity, serverActivity) {
+      let local = Object.assign({}, localActivity);
+      let server = serverActivity;
+      const basePath = 'activities/' + encodeURIComponent(server.id) + '/';
+      if (local.startVerified && !server.startVerified) {
+        if (local.startLocation) {
+          const result = await djangoRequest(basePath + 'verify-location/', {
+            method:'POST',
+            body:Object.assign({}, local.startLocation, { target:'start' })
+          });
+          server = result.activity || server;
+          if (result.verified !== true) local.startVerified = false;
+        } else {
+          local.startVerified = false;
+        }
+      }
+      if (local.photoVerified && !server.photoVerified) {
+        if ((server.startVerified || local.startVerified) && local.photoMeta) {
+          const result = await djangoRequest(basePath + 'verify-photo/', {
+            method:'POST', body:Object.assign({}, local.photoMeta)
+          });
+          server = result.activity || server;
+        } else {
+          local.photoVerified = false;
+          local.finishVerified = false;
+        }
+      }
+      if (local.finishVerified && !server.finishVerified) {
+        if ((server.startVerified || local.startVerified) && (server.photoVerified || local.photoVerified) && local.finishLocation) {
+          const result = await djangoRequest(basePath + 'verify-location/', {
+            method:'POST',
+            body:Object.assign({}, local.finishLocation, { target:'finish' })
+          });
+          server = result.activity || server;
+          if (result.verified !== true) local.finishVerified = false;
+        } else {
+          local.finishVerified = false;
+        }
+      }
+      return { localActivity:local, serverActivity:server };
+    }
+
+    async function syncPendingCompletions() {
+      const pending = getPendingCompletions();
+      if (!pending.length || !state.backendAvailable) return;
+      const remaining = [];
+      for (let index = 0; index < pending.length; index += 1) {
+        const item = pending[index];
+        try {
+          let serverActivity = null;
+          if (item.activity.backendActivityId) {
+            try {
+              const detail = await djangoRequest('activities/' + encodeURIComponent(item.activity.backendActivityId) + '/');
+              serverActivity = detail && detail.activity;
+            } catch (error) {
+              if (!error || error.status !== 404) throw error;
+            }
+          }
+          if (!serverActivity) {
+            const activeResult = await djangoRequest('activities/active/');
+            const currentServerActivity = activeResult && activeResult.activity;
+            if (currentServerActivity && currentServerActivity.courseId !== item.activity.courseId) {
+              remaining.push(item);
+              continue;
+            }
+            if (currentServerActivity) {
+              serverActivity = currentServerActivity;
+            } else {
+              const created = await djangoRequest('activities/', { method:'POST', body:{ courseId:item.activity.courseId } });
+              serverActivity = created && created.activity;
+            }
+          }
+          if (!serverActivity) {
+            remaining.push(item);
+            continue;
+          }
+          const progress = await syncPendingActivityProgress(item.activity, serverActivity);
+          const verified = progress.serverActivity;
+          if (!(verified.startVerified && verified.photoVerified && verified.finishVerified)) {
+            remaining.push(item);
+            continue;
+          }
+          const completed = await djangoRequest(
+            'activities/' + encodeURIComponent(verified.id) + '/complete/',
+            { method:'POST', body:{} }
+          );
+          const serverRecord = completed && (completed.completion || completed.record);
+          if (!serverRecord) {
+            remaining.push(item);
+            continue;
+          }
+          const records = getRecords().filter(record => record.id !== item.localRecordId && record.id !== serverRecord.id);
+          records.unshift(serverRecord);
+          saveRecords(records);
+          if (readStored(STORAGE_KEYS.LAST_RECORD, '') === item.localRecordId) {
+            writeStored(STORAGE_KEYS.LAST_RECORD, serverRecord.id);
+          }
+        } catch (error) {
+          savePendingCompletions(remaining.concat(pending.slice(index)));
+          throw error;
+        }
+      }
+      savePendingCompletions(remaining);
+    }
+
+    function mergeBackendRecords(completions) {
+      if (!Array.isArray(completions)) return;
+      saveRecords(completions.concat(getRecords()));
+      state.lastRecord = getLastRecord();
+    }
+
+    async function syncNicknameWithBackend(nickname) {
+      if (!state.backendAvailable) return null;
+      const path = state.backendProfile ? 'me/' : 'session/';
+      const method = state.backendProfile ? 'PATCH' : 'POST';
+      const result = await djangoRequest(path, { method, body:{ nickname } });
+      if (!result || !result.user) return null;
+      state.backendProfile = result.user;
+      const localUser = localUserFromBackend(result.user, getUser());
+      if (localUser.nickname.length >= 2) writeStored(STORAGE_KEYS.USER, localUser);
+      return localUser;
+    }
+
+    async function syncStartedActivity(localActivityId, courseId, replaceExisting) {
+      if (!state.backendAvailable) return getActiveCourse();
+      if (state.activitySyncPromise) {
+        await state.activitySyncPromise;
+        const alreadySynced = getActiveCourse();
+        if (alreadySynced && alreadySynced.id === localActivityId && alreadySynced.backendActivityId) return alreadySynced;
+      }
+      const task = (async () => {
+        const user = getUser();
+        if (!state.backendProfile && user) await syncNicknameWithBackend(user.nickname);
+        let result;
+        try {
+          result = await djangoRequest('activities/', { method:'POST', body:{ courseId } });
+        } catch (error) {
+          if (error.code !== 'ACTIVE_ACTIVITY_EXISTS') throw error;
+          const currentResult = await djangoRequest('activities/active/');
+          const serverActive = currentResult && currentResult.activity;
+          if (serverActive && serverActive.courseId === courseId) {
+            result = { activity:serverActive };
+          } else if (replaceExisting && serverActive) {
+            await djangoRequest('activities/' + encodeURIComponent(serverActive.id) + '/', { method:'DELETE' });
+            result = await djangoRequest('activities/', { method:'POST', body:{ courseId } });
+          } else {
+            throw error;
+          }
+        }
+        const currentLocal = getActiveCourse();
+        if (result && result.activity && currentLocal && currentLocal.id === localActivityId) {
+          const progress = await syncPendingActivityProgress(currentLocal, result.activity);
+          const merged = localActivityFromBackend(progress.serverActivity, progress.localActivity);
+          saveActiveCourse(merged);
+          return merged;
+        }
+        return currentLocal;
+      })();
+      state.activitySyncPromise = task;
+      try {
+        return await task;
+      } finally {
+        if (state.activitySyncPromise === task) state.activitySyncPromise = null;
+      }
+    }
+
+    async function ensureBackendActivity(active) {
+      if (!state.backendAvailable || !active) return active;
+      if (active.backendActivityId) return active;
+      return syncStartedActivity(active.id, active.courseId, false);
+    }
+
+    async function stopBackendActivity(active) {
+      if (!state.backendAvailable || !active) return;
+      if (state.activitySyncPromise) {
+        try { await state.activitySyncPromise; } catch (error) { /* 아래 조회로 현재 서버 상태를 다시 확인합니다. */ }
+      }
+      let backendActivityId = active.backendActivityId;
+      if (!backendActivityId) {
+        const result = await djangoRequest('activities/active/');
+        if (result && result.activity && result.activity.courseId === active.courseId) backendActivityId = result.activity.id;
+      }
+      if (backendActivityId) {
+        await djangoRequest('activities/' + encodeURIComponent(backendActivityId) + '/', { method:'DELETE' });
+      }
+    }
+
+    function reportBackendSyncFailure(error, offlineMessage) {
+      if (!error || !error.status) {
+        state.backendAvailable = false;
+        showToast(offlineMessage || '백엔드 연결이 끊겨 브라우저에만 저장했습니다.');
+        return;
+      }
+      showToast(error.message || '백엔드에서 요청을 처리하지 못했습니다.');
+    }
+
+    async function syncDjangoBootstrap() {
+      const payload = await djangoRequest('bootstrap/');
+      if (!payload || payload.ok !== true) throw new Error('invalid-bootstrap');
+      state.backendAvailable = true;
+      state.csrfToken = String(payload.csrfToken || '');
+      applyBackendDatasets(payload);
+
+      let localUser = getUser();
+      if (payload.user) {
+        state.backendProfile = payload.user;
+        if (localUser && localUser.nickname && localUser.nickname !== payload.user.nickname) {
+          localUser = await syncNicknameWithBackend(localUser.nickname);
+        } else if (!localUser && normalizeNickname(payload.user.nickname).length >= 2) {
+          localUser = localUserFromBackend(payload.user, null);
+          writeStored(STORAGE_KEYS.USER, localUser);
+        } else if (localUser) {
+          localUser = localUserFromBackend(payload.user, localUser);
+          writeStored(STORAGE_KEYS.USER, localUser);
+        }
+      } else if (localUser) {
+        state.backendProfile = null;
+        localUser = await syncNicknameWithBackend(localUser.nickname);
+      } else {
+        state.backendProfile = null;
+      }
+
+      if (localUser) {
+        await syncPendingCompletions();
+        const localActive = getActiveCourse();
+        const activeResult = await djangoRequest('activities/active/');
+        const serverActive = activeResult && activeResult.activity;
+        if (serverActive) {
+          if (!localActive) {
+            saveActiveCourse(localActivityFromBackend(serverActive, null));
+          } else if (localActive.courseId === serverActive.courseId) {
+            const progress = await syncPendingActivityProgress(localActive, serverActive);
+            saveActiveCourse(localActivityFromBackend(progress.serverActivity, progress.localActivity));
+          } else {
+            const localStarted = new Date(localActive.startedAt).getTime();
+            const serverStarted = new Date(serverActive.startedAt).getTime();
+            if (Number.isFinite(localStarted) && localStarted > serverStarted) {
+              await syncStartedActivity(localActive.id, localActive.courseId, true);
+            } else {
+              saveActiveCourse(localActivityFromBackend(serverActive, null));
+            }
+          }
+        } else if (localActive) {
+          await syncStartedActivity(localActive.id, localActive.courseId, false);
+        }
+        mergeBackendRecords(payload.completions);
+        const active = getActiveCourse();
+        if (active) {
+          state.selectedCourseId = active.courseId;
+          if (state.page === 'home') state.page = 'progress';
+        }
+      }
+      render();
+      return true;
     }
 
     function buildShell(content, activePage, showNavigation) {
@@ -1438,12 +1825,12 @@
       return `<div class="page">
         <header class="page-header"><p class="eyebrow">서비스 안내</p><h1>더보기</h1><p class="lead">혼디길의 저장 방식과 테스트 설정을 확인할 수 있습니다.</p></header>
         <div class="settings-list">
-          <section class="setting-card"><h2 style="font-size:22px">브라우저 저장 안내</h2><p>닉네임, 진행 상태, 완주 기록은 현재 기기의 이 브라우저에만 저장됩니다. 계정이나 기기 간 동기화는 제공하지 않습니다.</p><button type="button" class="btn btn-secondary" data-action="navigate" data-page="room">내 데이터 관리</button></section>
+          <section class="setting-card"><h2 style="font-size:22px">저장 안내</h2><p>화면은 브라우저에 먼저 저장되어 연결이 불안정해도 사용할 수 있습니다. Django 연결 중에는 닉네임, 코스 진행과 완주 기록도 서버에 동기화하며, 회원 계정이나 기기 간 동기화는 제공하지 않습니다.</p><button type="button" class="btn btn-secondary" data-action="navigate" data-page="room">내 데이터 관리</button></section>
           <section class="setting-card"><h2 style="font-size:22px">위치와 사진</h2><p>위치는 사용자가 인증 버튼을 누를 때만 확인합니다. 사진 원본은 서버나 LocalStorage에 저장하지 않으며 얼굴 인식도 하지 않습니다.</p></section>
           <section class="setting-card"><h2 style="font-size:22px">현재 실행 설정</h2>
-            <p>개발 모드: <strong>${APP_CONFIG.DEVELOPMENT_MODE ? '사용 중' : '사용 안 함'}</strong><br>위치 테스트: <strong>${APP_CONFIG.ALLOW_LOCATION_TEST ? '허용' : '차단'}</strong><br>데이터 전송: <strong>${APP_CONFIG.DATA_SYNC_ENABLED && APP_CONFIG.APPS_SCRIPT_URL ? 'Apps Script 사용' : 'LocalStorage만 사용'}</strong><br>전송 대기: <strong>${Array.isArray(queue) ? queue.length : 0}건</strong></p>
+            <p>개발 모드: <strong>${APP_CONFIG.DEVELOPMENT_MODE ? '사용 중' : '사용 안 함'}</strong><br>위치 테스트: <strong>${APP_CONFIG.ALLOW_LOCATION_TEST ? '허용' : '차단'}</strong><br>데이터 전송: <strong>${state.backendAvailable ? 'Django 백엔드 연결됨' : (APP_CONFIG.APPS_SCRIPT_URL ? 'Apps Script 사용' : 'LocalStorage 우선 사용')}</strong><br>전송 대기: <strong>${Array.isArray(queue) ? queue.length : 0}건</strong></p>
           </section>
-          ${APP_CONFIG.ADMIN_ENABLED ? '<section class="setting-card"><h2 style="font-size:22px">관리자 데모</h2><p>현재 브라우저에 쌓인 테스트 통계를 확인합니다. 실제 운영 인증 기능은 아닙니다.</p><button type="button" class="btn btn-secondary" data-action="navigate" data-page="admin">관리자 페이지 들어가기</button></section>' : ''}
+          ${state.backendAvailable ? '<section class="setting-card"><h2 style="font-size:22px">서비스 관리자</h2><p>Django의 안전한 관리자 계정으로 코스와 운영 데이터를 관리합니다.</p><a class="btn btn-secondary" href="/admin/">Django 관리자 열기</a></section>' : (APP_CONFIG.ADMIN_ENABLED ? '<section class="setting-card"><h2 style="font-size:22px">관리자 데모</h2><p>현재 브라우저에 쌓인 테스트 통계를 확인합니다. 실제 운영 인증 기능은 아닙니다.</p><button type="button" class="btn btn-secondary" data-action="navigate" data-page="admin">관리자 페이지 들어가기</button></section>' : '')}
           <section class="setting-card"><h2 style="font-size:22px">사진 출처</h2><p>서비스의 제주 숲과 해안 사진은 Unsplash의 ZIN YOON, Andrea Wilkins, Lightscape가 촬영한 무료 사진을 사용했습니다.</p>
             <div class="button-row"><a class="btn btn-text" href="https://unsplash.com/photos/abEaba1dj7I" target="_blank" rel="noopener noreferrer">숲길 사진</a><a class="btn btn-text" href="https://unsplash.com/photos/db0RccNZq4M" target="_blank" rel="noopener noreferrer">숲 사진</a><a class="btn btn-text" href="https://unsplash.com/photos/JjnCtpzFXo4" target="_blank" rel="noopener noreferrer">성산 사진</a></div>
           </section>
@@ -1532,10 +1919,11 @@
       </div>`;
     }
 
-    function beginCourse(courseId) {
+    function beginCourse(courseId, replaceExisting) {
       const course = courseById(courseId);
       const active = {
         id: createId('activity'),
+        backendActivityId: '',
         courseId: course.id,
         startedAt: new Date().toISOString(),
         startVerified: false,
@@ -1550,6 +1938,18 @@
       state.gpsTone = '';
       logEvent('course_started', { courseId:course.id, courseName:course.name, result:'success' });
       navigate('progress', { courseId:course.id });
+      if (state.backendAvailable) {
+        syncStartedActivity(active.id, course.id, replaceExisting === true)
+          .then(() => render())
+          .catch(error => {
+            if (error && error.status) {
+              const current = getActiveCourse();
+              if (current && current.id === active.id) saveActiveCourse(null);
+              navigate('courses');
+            }
+            reportBackendSyncFailure(error, '백엔드 연결이 끊겨 진행 상태를 브라우저에만 저장했습니다.');
+          });
+      }
     }
 
     function resumeCourse() {
@@ -1651,14 +2051,46 @@
         return;
       }
 
-      navigator.geolocation.getCurrentPosition(position => {
+      navigator.geolocation.getCurrentPosition(async position => {
         const currentActive = getActiveCourse();
         if (!currentActive || currentActive.id !== activityId) return;
         const current = [position.coords.latitude, position.coords.longitude];
-        const measuredDistance = distanceInMeters(current, target);
+        let measuredDistance = distanceInMeters(current, target);
         const accuracy = Number(position.coords.accuracy || 0);
         const effectiveRadius = APP_CONFIG.GPS_RADIUS_METERS + Math.min(Math.max(accuracy, 0), 100);
-        const success = measuredDistance <= effectiveRadius;
+        let success = measuredDistance <= effectiveRadius;
+        const verificationRequestId = createId('verify');
+        if (state.backendAvailable) {
+          try {
+            const syncedActive = await ensureBackendActivity(currentActive);
+            if (syncedActive && syncedActive.backendActivityId) {
+              const verification = await djangoRequest(
+                'activities/' + encodeURIComponent(syncedActive.backendActivityId) + '/verify-location/',
+                {
+                  method:'POST',
+                  body:{
+                    requestId:verificationRequestId,
+                    target:targetType,
+                    latitude:position.coords.latitude,
+                    longitude:position.coords.longitude,
+                    accuracyM:Math.max(0, accuracy)
+                  }
+                }
+              );
+              success = verification.verified === true;
+              measuredDistance = Number(verification.distanceM || 0);
+            }
+          } catch (error) {
+            if (error && error.status) {
+              state.gpsMessage = error.message || '서버에서 위치 인증을 완료하지 못했습니다.';
+              state.gpsTone = 'error';
+              logEvent(eventType, { courseId:course.id, courseName:course.name, target:targetType, result:'failure', reason:error.code || 'server-rejected' });
+              render();
+              return;
+            }
+            reportBackendSyncFailure(error, '백엔드 연결이 끊겨 위치 인증을 브라우저에서 처리했습니다.');
+          }
+        }
         const eventData = {
           courseId:course.id,
           courseName:course.name,
@@ -1666,16 +2098,25 @@
           result:success ? 'success' : 'failure',
           latitude:position.coords.latitude,
           longitude:position.coords.longitude,
-          accuracyM:Math.round(accuracy),
+          accuracyM:Math.round(Math.max(0, accuracy)),
           location:{
             latitude:position.coords.latitude,
             longitude:position.coords.longitude,
-            accuracy:Math.round(accuracy)
+            accuracy:Math.round(Math.max(0, accuracy))
           },
           distanceM:Math.round(measuredDistance)
         };
         if (success) {
-          updateActiveCourse({ [field]:true });
+          const locationField = targetType === 'start' ? 'startLocation' : 'finishLocation';
+          updateActiveCourse({
+            [field]:true,
+            [locationField]:{
+              requestId:verificationRequestId,
+              latitude:position.coords.latitude,
+              longitude:position.coords.longitude,
+              accuracyM:Math.max(0, accuracy)
+            }
+          });
           state.gpsMessage = (targetType === 'start' ? '출발' : '도착') + ' 위치 인증이 완료되었습니다. 기준 지점에서 약 ' + Math.round(measuredDistance) + 'm 거리입니다.';
           state.gpsTone = '';
         } else {
@@ -1702,35 +2143,93 @@
       return targetType === 'start' ? course.startName : course.endName;
     }
 
-    function testVerifyLocation(targetType) {
+    async function testVerifyLocation(targetType) {
       if (!APP_CONFIG.DEVELOPMENT_MODE || !APP_CONFIG.ALLOW_LOCATION_TEST) return;
       const active = getActiveCourse();
       if (!active) return;
       const course = courseById(active.courseId);
       const field = targetType === 'start' ? 'startVerified' : 'finishVerified';
       const eventType = targetType === 'start' ? 'start_verified' : 'finish_verified';
-      updateActiveCourse({ [field]:true });
+      const target = targetType === 'start' ? course.start : course.end;
+      const verificationRequestId = createId('verify');
+      if (state.backendAvailable) {
+        try {
+          const syncedActive = await ensureBackendActivity(active);
+          if (syncedActive && syncedActive.backendActivityId) {
+            const result = await djangoRequest(
+              'activities/' + encodeURIComponent(syncedActive.backendActivityId) + '/verify-location/',
+              { method:'POST', body:{ requestId:verificationRequestId, target:targetType, latitude:target[0], longitude:target[1], accuracyM:1 } }
+            );
+            if (!result || result.verified !== true) throw new Error('development-location-not-verified');
+          }
+        } catch (error) {
+          if (error && error.status) {
+            reportBackendSyncFailure(error);
+            return;
+          }
+          reportBackendSyncFailure(error, '백엔드 연결이 끊겨 개발용 위치 인증을 브라우저에서 처리했습니다.');
+        }
+      }
+      const locationField = targetType === 'start' ? 'startLocation' : 'finishLocation';
+      updateActiveCourse({
+        [field]:true,
+        [locationField]:{ requestId:verificationRequestId, latitude:target[0], longitude:target[1], accuracyM:1 }
+      });
       state.gpsMessage = '개발 모드에서 ' + (targetType === 'start' ? '출발' : '도착') + ' 위치 인증을 완료했습니다.';
       state.gpsTone = '';
       logEvent(eventType, { courseId:course.id, courseName:course.name, target:targetType, result:'success', method:'development-test' });
       render();
     }
 
-    function testCompleteAll() {
+    async function testCompleteAll() {
       if (!APP_CONFIG.DEVELOPMENT_MODE || !APP_CONFIG.ALLOW_LOCATION_TEST) return;
       const active = getActiveCourse();
       if (!active) return;
       const course = courseById(active.courseId);
+      const startRequestId = createId('verify');
+      const photoRequestId = createId('verify');
+      const finishRequestId = createId('verify');
+      if (state.backendAvailable) {
+        try {
+          const syncedActive = await ensureBackendActivity(active);
+          if (syncedActive && syncedActive.backendActivityId) {
+            const basePath = 'activities/' + encodeURIComponent(syncedActive.backendActivityId) + '/';
+            await djangoRequest(basePath + 'verify-location/', {
+              method:'POST', body:{ requestId:startRequestId, target:'start', latitude:course.start[0], longitude:course.start[1], accuracyM:1 }
+            });
+            await djangoRequest(basePath + 'verify-photo/', {
+              method:'POST', body:{ requestId:photoRequestId, fileType:'image/jpeg', fileSize:1 }
+            });
+            await djangoRequest(basePath + 'verify-location/', {
+              method:'POST', body:{ requestId:finishRequestId, target:'finish', latitude:course.end[0], longitude:course.end[1], accuracyM:1 }
+            });
+          }
+        } catch (error) {
+          if (error && error.status) {
+            reportBackendSyncFailure(error);
+            return;
+          }
+          reportBackendSyncFailure(error, '백엔드 연결이 끊겨 개발용 전체 인증을 브라우저에서 처리했습니다.');
+        }
+      }
       if (!active.startVerified) logEvent('start_verified', { courseId:course.id, courseName:course.name, target:'start', result:'success', method:'development-test-all' });
       if (!active.photoVerified) logEvent('photo_verified', { courseId:course.id, courseName:course.name, result:'success', method:'development-test-all' });
       if (!active.finishVerified) logEvent('finish_verified', { courseId:course.id, courseName:course.name, target:'finish', result:'success', method:'development-test-all' });
-      updateActiveCourse({ startVerified:true, photoVerified:true, finishVerified:true, photoName:'개발 모드 테스트' });
+      updateActiveCourse({
+        startVerified:true,
+        photoVerified:true,
+        finishVerified:true,
+        photoName:'개발 모드 테스트',
+        startLocation:{ requestId:startRequestId, latitude:course.start[0], longitude:course.start[1], accuracyM:1 },
+        finishLocation:{ requestId:finishRequestId, latitude:course.end[0], longitude:course.end[1], accuracyM:1 },
+        photoMeta:{ requestId:photoRequestId, fileType:'image/jpeg', fileSize:1 }
+      });
       state.gpsMessage = '개발 모드에서 모든 인증을 완료했습니다.';
       state.gpsTone = '';
       render();
     }
 
-    function handlePhotoSelection(input) {
+    async function handlePhotoSelection(input) {
       const file = input.files && input.files[0];
       if (!file) {
         showToast('사진을 선택해 주세요.');
@@ -1741,6 +2240,11 @@
         showToast('이미지 파일만 선택할 수 있습니다.');
         return;
       }
+      if (file.size < 1) {
+        input.value = '';
+        showToast('내용이 있는 사진 파일을 선택해 주세요.');
+        return;
+      }
       if (file.size > 10 * 1024 * 1024) {
         input.value = '';
         showToast('사진 용량은 10MB 이하로 선택해 주세요.');
@@ -1748,7 +2252,31 @@
       }
       if (state.photoPreviewUrl) URL.revokeObjectURL(state.photoPreviewUrl);
       state.photoPreviewUrl = URL.createObjectURL(file);
-      const active = updateActiveCourse({ photoVerified:true, photoName:file.name.slice(0, 80) });
+      const currentActive = getActiveCourse();
+      const photoRequestId = createId('verify');
+      if (state.backendAvailable && currentActive) {
+        try {
+          const syncedActive = await ensureBackendActivity(currentActive);
+          if (syncedActive && syncedActive.backendActivityId) {
+            await djangoRequest(
+              'activities/' + encodeURIComponent(syncedActive.backendActivityId) + '/verify-photo/',
+              { method:'POST', body:{ requestId:photoRequestId, fileType:file.type, fileSize:file.size } }
+            );
+          }
+        } catch (error) {
+          if (error && error.status) {
+            reportBackendSyncFailure(error);
+            render();
+            return;
+          }
+          reportBackendSyncFailure(error, '백엔드 연결이 끊겨 사진 인증 결과를 브라우저에만 저장했습니다.');
+        }
+      }
+      const active = updateActiveCourse({
+        photoVerified:true,
+        photoName:file.name.slice(0, 80),
+        photoMeta:{ requestId:photoRequestId, fileType:file.type, fileSize:file.size }
+      });
       if (active) {
         const course = courseById(active.courseId);
         logEvent('photo_verified', { courseId:course.id, courseName:course.name, result:'success', fileType:file.type, fileSize:file.size });
@@ -1760,7 +2288,14 @@
     function removePhoto() {
       if (state.photoPreviewUrl) URL.revokeObjectURL(state.photoPreviewUrl);
       state.photoPreviewUrl = '';
-      const active = updateActiveCourse({ photoVerified:false, photoName:'' });
+      const beforeRemoval = getActiveCourse();
+      if (state.backendAvailable && beforeRemoval && beforeRemoval.backendActivityId) {
+        djangoRequest(
+          'activities/' + encodeURIComponent(beforeRemoval.backendActivityId) + '/verify-photo/',
+          { method:'DELETE' }
+        ).catch(error => reportBackendSyncFailure(error, '백엔드 연결이 끊겨 사진 삭제를 브라우저에만 반영했습니다.'));
+      }
+      const active = updateActiveCourse({ photoVerified:false, finishVerified:false, photoName:'', photoMeta:null, finishLocation:null });
       if (active) {
         const course = courseById(active.courseId);
         logEvent('photo_verified', { courseId:course.id, courseName:course.name, result:'cancelled' });
@@ -1769,7 +2304,7 @@
       showToast('사진 인증을 취소했습니다.');
     }
 
-    function completeCourse() {
+    async function completeCourse() {
       const active = getActiveCourse();
       if (!active) {
         showToast('진행 중인 코스가 없습니다.');
@@ -1780,9 +2315,29 @@
         return;
       }
       const course = courseById(active.courseId);
-      const recordId = 'record_' + active.id;
       const records = getRecords();
-      let record = records.find(item => item.id === recordId);
+      let record = null;
+      let completedOnBackend = false;
+      if (state.backendAvailable) {
+        try {
+          const syncedActive = await ensureBackendActivity(active);
+          if (!syncedActive || !syncedActive.backendActivityId) throw new Error('backend-activity-missing');
+          const result = await djangoRequest(
+            'activities/' + encodeURIComponent(syncedActive.backendActivityId) + '/complete/',
+            { method:'POST', body:{} }
+          );
+          record = result && (result.completion || result.record);
+          completedOnBackend = Boolean(record);
+        } catch (error) {
+          if (error && error.status) {
+            reportBackendSyncFailure(error);
+            return;
+          }
+          reportBackendSyncFailure(error, '백엔드 연결이 끊겨 완주 기록을 브라우저에만 저장했습니다.');
+        }
+      }
+      const recordId = record && record.id ? String(record.id) : 'record_' + active.id;
+      record = records.find(item => item.id === recordId) || record;
       if (!record) {
         const completedAt = new Date().toISOString();
         record = {
@@ -1798,13 +2353,18 @@
           finishVerified: true,
           photoVerified: true
         };
-        records.unshift(record);
-        saveRecords(records);
-        logEvent('course_completed', {
-          courseId:course.id, courseName:course.name, result:'success',
-          distanceKm:course.distance, durationMs:record.durationMs
-        });
       }
+      if (!records.some(item => item.id === record.id)) records.unshift(record);
+      saveRecords(records);
+      if (!completedOnBackend) {
+        const pending = getPendingCompletions().filter(item => item.localRecordId !== record.id);
+        pending.push({ localRecordId:record.id, activity:Object.assign({}, active) });
+        savePendingCompletions(pending);
+      }
+      logEvent('course_completed', {
+        courseId:course.id, courseName:course.name, result:'success',
+        distanceKm:course.distance, durationMs:record.durationMs
+      });
       state.lastRecord = record;
       state.selectedCourseId = course.id;
       writeStored(STORAGE_KEYS.LAST_RECORD, record.id);
@@ -1836,8 +2396,12 @@
         saveActiveCourse(null);
         if (state.photoPreviewUrl) URL.revokeObjectURL(state.photoPreviewUrl);
         state.photoPreviewUrl = '';
-        beginCourse(state.selectedCourseId);
+        beginCourse(state.selectedCourseId, true);
       } else if (actionName === 'stop-course') {
+        const active = getActiveCourse();
+        if (state.backendAvailable && active) {
+          stopBackendActivity(active).catch(error => reportBackendSyncFailure(error, '백엔드 연결이 끊겨 코스 중단을 브라우저에만 반영했습니다.'));
+        }
         saveActiveCourse(null);
         if (state.photoPreviewUrl) URL.revokeObjectURL(state.photoPreviewUrl);
         state.photoPreviewUrl = '';
@@ -1845,8 +2409,13 @@
         navigate('courses');
         showToast('진행 중인 코스를 중단했습니다.');
       } else if (actionName === 'reset-records') {
+        if (state.backendAvailable && state.backendProfile) {
+          djangoRequest('me/data/', { method:'DELETE' })
+            .catch(error => reportBackendSyncFailure(error, '백엔드 연결이 끊겨 기록 초기화를 브라우저에만 반영했습니다.'));
+        }
         removeStored(STORAGE_KEYS.RECORDS);
         removeStored(STORAGE_KEYS.ACTIVE);
+        removeStored(STORAGE_KEYS.PENDING_COMPLETIONS);
         removeStored(STORAGE_KEYS.LAST_RECORD);
         state.lastRecord = null;
         if (state.photoPreviewUrl) URL.revokeObjectURL(state.photoPreviewUrl);
@@ -1855,6 +2424,11 @@
         showToast('완주 기록과 진행 상태를 초기화했습니다.');
       } else if (actionName === 'delete-nickname') {
         const user = getUser();
+        if (state.backendAvailable && state.backendProfile) {
+          djangoRequest('me/nickname/', { method:'DELETE' })
+            .then(result => { if (result && result.user) state.backendProfile = result.user; })
+            .catch(error => reportBackendSyncFailure(error, '백엔드 연결이 끊겨 닉네임 삭제를 브라우저에만 반영했습니다.'));
+        }
         if (user) {
           writeStored(STORAGE_KEYS.USER, Object.assign({}, user, { nickname:'' }));
         }
@@ -1862,9 +2436,14 @@
         cleanupTransientUI();
         render();
       } else if (actionName === 'delete-all') {
+        if (state.backendAvailable && state.backendProfile) {
+          djangoRequest('me/', { method:'DELETE' })
+            .catch(error => reportBackendSyncFailure(error, '백엔드 연결이 끊겨 서버 데이터 삭제를 완료하지 못했습니다.'));
+        }
         Object.values(STORAGE_KEYS).forEach(removeStored);
         try { sessionStorage.removeItem(SESSION_KEYS.ADMIN); } catch (error) { /* 세션 저장소 제한은 무시합니다. */ }
         state.page = 'home';
+        state.backendProfile = null;
         state.lastRecord = null;
         state.gpsMessage = '';
         if (state.photoPreviewUrl) URL.revokeObjectURL(state.photoPreviewUrl);
@@ -1874,7 +2453,7 @@
       }
     }
 
-    function handleClick(event) {
+    async function handleClick(event) {
       const control = event.target.closest('[data-action]');
       if (!control) return;
       const action = control.dataset.action;
@@ -1927,10 +2506,10 @@
             verifyLocation(control.dataset.target);
             break;
           case 'test-location':
-            testVerifyLocation(control.dataset.target);
+            await testVerifyLocation(control.dataset.target);
             break;
           case 'test-complete-all':
-            testCompleteAll();
+            await testCompleteAll();
             break;
           case 'remove-photo':
             removePhoto();
@@ -1939,7 +2518,7 @@
             openConfirm('코스를 중단할까요?', '현재 인증 진행 상태는 삭제되며 완주 기록에는 남지 않습니다.', '코스 중단하기', 'stop-course');
             break;
           case 'complete-course':
-            completeCourse();
+            await completeCourse();
             break;
           case 'view-restaurants':
             state.selectedCourseId = control.dataset.courseId || state.selectedCourseId;
@@ -2004,6 +2583,11 @@
           lastVisitedAt: new Date().toISOString()
         };
         writeStored(STORAGE_KEYS.USER, user);
+        if (state.backendAvailable) {
+          syncNicknameWithBackend(nickname)
+            .then(() => render())
+            .catch(error => reportBackendSyncFailure(error, '백엔드 연결이 끊겨 닉네임을 브라우저에만 저장했습니다.'));
+        }
         if (isFirstRegistration) logEvent('user_registered', { result:'success' });
         logEvent('user_visited', { result:'success', userAgent:navigator.userAgent.slice(0, 240) });
         state.page = 'home';
@@ -2025,6 +2609,11 @@
         const user = getUser();
         if (!user) return;
         writeStored(STORAGE_KEYS.USER, Object.assign({}, user, { nickname }));
+        if (state.backendAvailable) {
+          syncNicknameWithBackend(nickname)
+            .then(() => render())
+            .catch(error => reportBackendSyncFailure(error, '백엔드 연결이 끊겨 변경한 닉네임을 브라우저에만 저장했습니다.'));
+        }
         closeModal();
         render();
         showToast('닉네임을 변경했습니다.');
@@ -2050,7 +2639,7 @@
       }
     }
 
-    function handleChange(event) {
+    async function handleChange(event) {
       const target = event.target;
       if (target.matches('[data-filter]')) {
         state.filters[target.dataset.filter] = target.value;
@@ -2058,7 +2647,7 @@
         return;
       }
       if (target.id === 'photo-input') {
-        handlePhotoSelection(target);
+        await handlePhotoSelection(target);
       }
     }
 
@@ -2088,7 +2677,17 @@
         state.lastRecord = getLastRecord();
       }
       render();
-      flushEventQueue();
+      probeDjangoBackend().then(async available => {
+        if (available) {
+          try {
+            await syncDjangoBootstrap();
+            await flushEventQueue();
+          } catch (error) {
+            reportBackendSyncFailure(error, 'Django 백엔드 초기 동기화를 완료하지 못했습니다. 브라우저 저장 방식으로 계속 사용할 수 있습니다.');
+          }
+          render();
+        }
+      });
     }
 
     document.addEventListener('click', handleClick);
@@ -2097,7 +2696,17 @@
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape' && modalRoot.innerHTML) closeModal();
     });
-    window.addEventListener('online', flushEventQueue);
+    window.addEventListener('online', () => {
+      probeDjangoBackend().then(async available => {
+        if (!available) return;
+        try {
+          await syncDjangoBootstrap();
+          await flushEventQueue();
+        } catch (error) {
+          reportBackendSyncFailure(error, '온라인 복귀 후 백엔드 동기화를 완료하지 못했습니다.');
+        }
+      });
+    });
     window.addEventListener('beforeunload', () => {
       if (state.photoPreviewUrl) URL.revokeObjectURL(state.photoPreviewUrl);
     });
