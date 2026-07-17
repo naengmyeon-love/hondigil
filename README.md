@@ -10,7 +10,12 @@
 
 | 파일 | 역할 |
 | --- | --- |
-| `index.html` | HTML, CSS, JavaScript, 샘플 데이터를 모두 포함한 실행 파일 |
+| `index.html` | 화면 구조와 분리된 정적 파일 경로를 담은 실행 진입점 |
+| `static/assets/css/styles.css` | 2026-07-17 08:51:31 화면의 전체 UI/UX 스타일 |
+| `static/assets/js/app.js` | 화면 렌더링, 상태, 지도, GPS와 사용자 이벤트 |
+| `static/assets/js/core/geo.js` | 경로 디코딩과 거리 계산 로직 |
+| `static/assets/js/data/` | 내비게이션, 코스, 경로와 식당 원본 데이터 |
+| `static/assets/` | 혼디길 전용 제주 일러스트 등 로컬 정적 이미지 |
 | `Code.gs` | 선택형 Google Apps Script 이벤트 수집 웹 앱 |
 | `README.md` | 실행, 배포, Sheets 연동, 제한 및 테스트 안내 |
 | `manage.py`, `config/`, `api/` | Django 설정, 데이터 모델, REST API, 관리자 및 자동 테스트 |
@@ -59,7 +64,7 @@ GitHub Pages와 Cloudflare Pages의 정적 배포만으로는 Python/Django가 �
 
 ### GitHub Pages
 
-1. `index.html`, `Code.gs`, `README.md`를 저장소 최상위에 올립니다.
+1. `index.html`, `static/`, `Code.gs`, `README.md`를 저장소 최상위에 올립니다.
 2. GitHub 저장소의 **Settings → Pages**로 이동합니다.
 3. 배포 소스를 **Deploy from a branch**로 선택합니다.
 4. 사용할 브랜치와 `/ (root)` 폴더를 선택해 저장합니다.
@@ -266,7 +271,7 @@ fetch(APP_CONFIG.APPS_SCRIPT_URL, {
 ## 아직 구현하지 않은 기능과 한계
 
 - 회원 계정, 소셜 로그인, 기기 간 기록 동기화는 없습니다.
-- 코스·맛집 데이터는 `index.html`과 `seed_demo`에 포함된 MVP 샘플이며 실시간 영업 정보가 아닙니다.
+- 코스·맛집 데이터는 `static/assets/js/data/`와 `seed_demo`에 포함된 MVP 샘플이며 실시간 영업 정보가 아닙니다.
 - 지도는 외부 타일 네트워크가 필요하고 오프라인 지도는 제공하지 않습니다.
 - GPS는 브라우저와 기기에서 보고한 위치를 사용합니다. 실내, 절전 모드, 권한 설정에 따라 오차가 크며 부정 사용을 막는 강한 증명이 아닙니다.
 - 이동 경로를 계속 추적하거나 실제 이동 거리·칼로리를 계산하지 않습니다.
@@ -280,7 +285,7 @@ fetch(APP_CONFIG.APPS_SCRIPT_URL, {
 
 ## GitHub와 전달 ZIP
 
-GitHub 저장소에는 재현 가능한 소스만 올립니다. `README.md`, `BACKEND.md`, `.env.example`, `.python-version`, `requirements.txt`, `manage.py`, `config/`, `api/`, `index.html`, `Code.gs`와 마이그레이션은 포함합니다.
+GitHub 저장소에는 재현 가능한 소스만 올립니다. `README.md`, `BACKEND.md`, `.env.example`, `.python-version`, `requirements.txt`, `manage.py`, `config/`, `api/`, `index.html`, `static/`, `Code.gs`와 마이그레이션은 포함합니다.
 
 다음 항목은 개발 PC에서 다시 만들거나 실행 중 생성되는 파일이므로 커밋하지 않습니다.
 
@@ -311,7 +316,7 @@ GitHub 저장소에는 재현 가능한 소스만 올립니다. `README.md`, `BA
 
 - [x] Python 3.14.6·Django 6.0.7 환경에서 Django 모델·API·삭제 범위·요청 제한 테스트 13개가 통과했다.
 - [x] 실제 개발 서버에서 익명 세션 생성 → 코스 시작 → 출발 위치 → 사진 메타데이터 → 도착 위치 → 완주 저장 → 사용자 삭제 흐름을 확인했다.
-- [x] `index.html`의 inline JavaScript 문법, Django 시스템 검사, 마이그레이션 누락과 Python 의존성 충돌이 없음을 확인했다.
+- [x] `static/assets/js/`의 JavaScript 문법, Django 시스템 검사, 마이그레이션 누락과 Python 의존성 충돌이 없음을 확인했다.
 - [x] `Code.gs`를 JavaScript 문법으로 파싱했다.
 - [x] 정상 `course_viewed` 이벤트의 스키마 정규화를 확인했다.
 - [x] 허용 목록 밖 이벤트가 `EVENT_NOT_ALLOWED`로 거부되는 것을 확인했다.
