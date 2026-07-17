@@ -1,0 +1,43 @@
+databases:
+  - name: hondigil-db
+    plan: free
+    databaseName: hondigil
+    user: hondigil
+
+services:
+  - type: web
+    name: hondigil-api
+    runtime: python
+    plan: free
+    buildCommand: bash build.sh
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 120
+    healthCheckPath: /api/v1/health/
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: hondigil-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DEBUG
+        value: "False"
+      - key: ALLOWED_HOSTS
+        value: api.hondigil.com,.onrender.com
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://hondigil.com,https://www.hondigil.com
+      - key: CSRF_TRUSTED_ORIGINS
+        value: https://hondigil.com,https://www.hondigil.com
+      - key: SESSION_COOKIE_SECURE
+        value: "True"
+      - key: CSRF_COOKIE_SECURE
+        value: "True"
+      - key: SECURE_SSL_REDIRECT
+        value: "True"
+      - key: SECURE_HSTS_SECONDS
+        value: "31536000"
+      - key: SECURE_HSTS_INCLUDE_SUBDOMAINS
+        value: "True"
+      - key: SECURE_HSTS_PRELOAD
+        value: "True"
+      - key: WEB_CONCURRENCY
+        value: "2"
