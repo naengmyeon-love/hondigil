@@ -77,6 +77,12 @@ _FORBIDDEN_EVENT_KEY_PARTS = (
     "base64",
     "photodata",
     "imagedata",
+    "latitude",
+    "longitude",
+    "coordinates",
+    "geolocation",
+    "targetlat",
+    "targetlng",
 )
 
 
@@ -101,7 +107,10 @@ def validate_event_data(value: object) -> None:
                 raise ValidationError("이벤트 data 객체의 항목은 100개를 넘을 수 없습니다.")
             for key, nested in item.items():
                 normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
-                if any(part in normalized for part in _FORBIDDEN_EVENT_KEY_PARTS):
+                if (
+                    normalized in {"lat", "lng", "lon", "location"}
+                    or any(part in normalized for part in _FORBIDDEN_EVENT_KEY_PARTS)
+                ):
                     raise ValidationError(f"이벤트 data에 민감한 필드 '{key}'을(를) 포함할 수 없습니다.")
                 inspect(nested, depth + 1)
         elif isinstance(item, list):
@@ -121,6 +130,9 @@ class AnonymousProfile(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     last_seen_at = models.DateTimeField(default=timezone.now, db_index=True)
+    analytics_consent_version = models.PositiveSmallIntegerField(default=0)
+    analytics_consent_granted_at = models.DateTimeField(null=True, blank=True)
+    analytics_consent_epoch = models.UUIDField(null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ("-last_seen_at",)
@@ -262,6 +274,7 @@ class VerificationAttempt(models.Model):
 
     activity = models.ForeignKey(Activity, on_delete=models.CASCADE, related_name="verification_attempts")
     request_id = models.CharField(max_length=100, unique=True)
+    payload_hash = models.CharField(max_length=64, blank=True)
     kind = models.CharField(max_length=20, choices=Kind.choices, db_index=True)
     result = models.CharField(max_length=12, choices=Result.choices, db_index=True)
     lat = models.FloatField(null=True, blank=True, validators=[validate_latitude])
@@ -325,8 +338,15 @@ class Event(models.Model):
         FINISH_VERIFIED = "finish_verified", "도착 위치 인증"
         PHOTO_VERIFIED = "photo_verified", "사진 인증"
         COURSE_COMPLETED = "course_completed", "코스 완주"
+        COURSE_FLOW_STARTED = "course_flow_started", "클라이언트 코스 이용 시작"
+        COURSE_FLOW_COMPLETED = "course_flow_completed", "클라이언트 코스 이용 완료"
+        PAGE_VIEWED = "page_viewed", "화면 조회"
+        RESTAURANT_IMPRESSION = "restaurant_impression", "맛집 노출"
         RESTAURANT_CLICKED = "restaurant_clicked", "맛집 보기"
         DIRECTIONS_CLICKED = "directions_clicked", "길찾기"
+        GEOLOCATION_RESULT = "geolocation_result", "브라우저 위치 확인 결과"
+        LOCATION_VERIFICATION_ATTEMPTED = "location_verification_attempted", "위치 인증 시도"
+        ANALYTICS_DELIVERY_REPORT = "analytics_delivery_report", "분석 전송 결과"
 
     class Source(models.TextChoices):
         CLIENT = "client", "클라이언트"
@@ -335,7 +355,7 @@ class Event(models.Model):
     request_id = models.CharField(max_length=100, unique=True)
     payload_hash = models.CharField(max_length=64, blank=True)
     schema_version = models.PositiveSmallIntegerField(default=1)
-    event_type = models.CharField(max_length=30, choices=EventType.choices, db_index=True)
+    event_type = models.CharField(max_length=40, choices=EventType.choices, db_index=True)
     profile = models.ForeignKey(
         AnonymousProfile,
         on_delete=models.SET_NULL,
@@ -345,6 +365,10 @@ class Event(models.Model):
     )
     anonymous_id = models.CharField(max_length=100, blank=True, db_index=True)
     nickname = models.CharField(max_length=30, blank=True)
+    session_id = models.CharField(max_length=100, blank=True, db_index=True)
+    journey_id = models.CharField(max_length=100, blank=True, db_index=True)
+    activity_id = models.CharField(max_length=100, blank=True, db_index=True)
+    app_version = models.CharField(max_length=40, blank=True, db_index=True)
     occurred_at = models.DateTimeField(db_index=True)
     received_at = models.DateTimeField(auto_now_add=True, db_index=True)
     data = models.JSONField(default=dict, blank=True, validators=[validate_event_data])
@@ -368,10 +392,16 @@ class Event(models.Model):
         ordering = ("-received_at",)
         verbose_name = "이벤트"
         verbose_name_plural = "이벤트"
+        permissions = [
+            ("view_analytics_dashboard", "집계 분석 대시보드를 볼 수 있음"),
+        ]
         indexes = [
             models.Index(fields=("event_type", "received_at")),
             models.Index(fields=("profile", "received_at")),
             models.Index(fields=("course", "event_type")),
+            models.Index(fields=("session_id", "received_at")),
+            models.Index(fields=("activity_id", "event_type")),
+            models.Index(fields=("journey_id", "event_type")),
         ]
 
     def __str__(self) -> str:

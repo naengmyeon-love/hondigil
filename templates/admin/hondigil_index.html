@@ -1,0 +1,19 @@
+{% extends "admin/index.html" %}
+{% load i18n %}
+
+{% block content %}
+  {% if perms.api.view_analytics_dashboard %}
+    <div class="module" style="margin-bottom: 20px;">
+      <table>
+        <caption><a href="{% url 'analytics-dashboard' %}" class="section">서비스 분석</a></caption>
+        <tbody>
+          <tr>
+            <th scope="row"><a href="{% url 'analytics-dashboard' %}">KPI 대시보드</a></th>
+            <td>집계 지표만 표시하며 사용자 식별자와 위치 좌표는 노출하지 않습니다.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}

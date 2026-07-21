@@ -25,6 +25,7 @@ SECRET_KEY = os.getenv(
     "django-insecure-hondigil-development-only-change-before-production",
 )
 ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],testserver")
+PUBLIC_FRONTEND_URL = os.getenv("PUBLIC_FRONTEND_URL", "https://hondigil.com/").strip()
 
 if not DEBUG and SECRET_KEY.startswith("django-insecure-"):
     raise RuntimeError("운영 환경에서는 SECRET_KEY 환경변수를 안전한 값으로 설정해야 합니다.")
@@ -45,12 +46,14 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "config.security.PermissionsPolicyMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "config.security.AdminOriginGuardMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -75,11 +78,32 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if not DEBUG and not DATABASE_URL:
+    raise RuntimeError("운영 환경에서는 영속 PostgreSQL DATABASE_URL이 필요합니다.")
+
 DATABASES = {
     "default": dj_database_url.config(
-        default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
+        default=DATABASE_URL or f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
         conn_max_age=int(os.getenv("DATABASE_CONN_MAX_AGE", "600")),
         conn_health_checks=True,
+        ssl_require=not DEBUG,
+    )
+}
+
+CACHES = {
+    "default": (
+        {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "hondigil-development",
+        }
+        if DEBUG
+        else {
+            "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+            "LOCATION": "hondigil_cache",
+            "TIMEOUT": 300,
+            "OPTIONS": {"MAX_ENTRIES": 10_000, "CULL_FREQUENCY": 4},
+        }
     )
 }
 
@@ -105,20 +129,48 @@ STORAGES = {
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+ANALYTICS_RETENTION_DAYS = max(30, min(int(os.getenv("ANALYTICS_RETENTION_DAYS", "180")), 730))
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", False)
-CSRF_COOKIE_HTTPONLY = False
+SESSION_COOKIE_NAME = os.getenv(
+    "SESSION_COOKIE_NAME",
+    "sessionid" if DEBUG else "__Host-hondigil_session",
+)
+SESSION_COOKIE_AGE = int(os.getenv(
+    "SESSION_COOKIE_AGE",
+    str(60 * 60 * 24 * (ANALYTICS_RETENTION_DAYS + 7)),
+))
+SESSION_SAVE_EVERY_REQUEST = True
+ADMIN_SESSION_AGE = int(os.getenv("ADMIN_SESSION_AGE", str(60 * 60 * 8)))
+ADMIN_LOGIN_THROTTLE_LIMIT = int(os.getenv("ADMIN_LOGIN_THROTTLE_LIMIT", "10"))
+ADMIN_LOGIN_THROTTLE_WINDOW = int(os.getenv("ADMIN_LOGIN_THROTTLE_WINDOW", "900"))
+CSRF_COOKIE_HTTPONLY = env_bool("CSRF_COOKIE_HTTPONLY", not DEBUG)
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SECURE = env_bool("CSRF_COOKIE_SECURE", False)
+CSRF_COOKIE_NAME = os.getenv(
+    "CSRF_COOKIE_NAME",
+    "csrftoken" if DEBUG else "__Host-hondigil_csrf",
+)
+if not DEBUG and (not SESSION_COOKIE_SECURE or not CSRF_COOKIE_SECURE):
+    raise RuntimeError("운영 환경에서는 세션과 CSRF 쿠키에 Secure 설정이 필요합니다.")
+if not DEBUG and SESSION_COOKIE_AGE < ANALYTICS_RETENTION_DAYS * 24 * 60 * 60:
+    raise RuntimeError("운영 세션 수명은 분석 보존기간 이상이어야 삭제·철회 권리를 유지할 수 있습니다.")
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
 
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS")
 CORS_ALLOW_CREDENTIALS = True
+# Never add credentialed CORS headers to Django admin or analytics dashboards.
+CORS_URLS_REGEX = r"^/api/v1/"
 
 GPS_RADIUS_METERS = float(os.getenv("GPS_RADIUS_METERS", "300"))
 PHOTO_MAX_BYTES = 10 * 1024 * 1024
 EVENT_INGEST_THROTTLE_RATE = os.getenv("EVENT_INGEST_THROTTLE_RATE", "120/hour").strip() or "120/hour"
+API_WRITE_THROTTLE_RATE = os.getenv("API_WRITE_THROTTLE_RATE", "120/hour").strip() or "120/hour"
+TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT", "0"))
+if not 0 <= TRUSTED_PROXY_COUNT <= 5:
+    raise RuntimeError("TRUSTED_PROXY_COUNT는 0에서 5 사이여야 합니다.")
+DATA_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
@@ -130,17 +182,22 @@ REST_FRAMEWORK = {
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
     ],
-    "DEFAULT_RENDERER_CLASSES": [
-        "rest_framework.renderers.JSONRenderer",
-        "rest_framework.renderers.BrowsableAPIRenderer",
-    ],
+    "DEFAULT_RENDERER_CLASSES": (
+        ["rest_framework.renderers.JSONRenderer"]
+        + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else [])
+    ),
     "DEFAULT_THROTTLE_RATES": {
         "event_ingest": EVENT_INGEST_THROTTLE_RATE,
     },
+    # Never trust an arbitrary client-supplied X-Forwarded-For prefix. Set this
+    # only to the verified number of reverse proxies in the deployment path.
+    "NUM_PROXIES": TRUSTED_PROXY_COUNT,
     "EXCEPTION_HANDLER": "api.views.api_exception_handler",
 }
 
 SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin"
 X_FRAME_OPTIONS = "DENY"
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_SSL_REDIRECT = env_bool("SECURE_SSL_REDIRECT", False)

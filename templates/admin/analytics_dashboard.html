@@ -1,0 +1,201 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'assets/css/analytics.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">관리자 홈</a>
+    &rsaquo; KPI 대시보드
+  </div>
+{% endblock %}
+
+{% block content %}
+<main class="analytics" aria-labelledby="analytics-title">
+  <header class="analytics__header">
+    <div>
+      <h1 id="analytics-title">혼디길 KPI 대시보드</h1>
+      <p>
+        {{ window.start_date|date:"Y-m-d" }} ~ {{ window.end_date|date:"Y-m-d" }}
+        · 서버 집계 기준 · {{ generated_at|date:"Y-m-d H:i" }} 생성
+      </p>
+    </div>
+    {% if selected_course %}
+      <span class="analytics__scope">{{ selected_course.name }}</span>
+    {% else %}
+      <span class="analytics__scope">전체 코스</span>
+    {% endif %}
+  </header>
+
+  <section class="analytics__filters" aria-labelledby="filter-title">
+    <h2 id="filter-title">조회 조건</h2>
+    <form method="get" class="analytics__filter-form">
+      <div>
+        <label for="analytics-start">시작일</label>
+        <input id="analytics-start" type="date" name="start" value="{{ window.start_date|date:'Y-m-d' }}" required>
+      </div>
+      <div>
+        <label for="analytics-end">종료일</label>
+        <input id="analytics-end" type="date" name="end" value="{{ window.end_date|date:'Y-m-d' }}" required>
+      </div>
+      <div>
+        <label for="analytics-course">코스</label>
+        <select id="analytics-course" name="course">
+          <option value="">전체 코스</option>
+          {% for course in courses %}
+            <option value="{{ course.pk }}"{% if selected_course.pk == course.pk %} selected{% endif %}>{{ course.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit">조회</button>
+    </form>
+    <p class="analytics__hint">한 번에 최대 {{ max_range_days }}일까지 조회할 수 있습니다. 기간은 서버 수신 시각(한국 시간)을 기준으로 합니다.</p>
+    {% if filter_errors %}
+      <ul class="analytics__warnings" aria-live="polite">
+        {% for error in filter_errors %}<li>{{ error }}</li>{% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="kpi-title">
+    <div class="analytics__section-heading">
+      <h2 id="kpi-title">핵심 KPI</h2>
+      <p>사용자 식별자와 위치 좌표는 표시하지 않습니다.</p>
+    </div>
+    <div class="analytics__cards">
+      {% for card in cards %}
+        <article class="analytics-card">
+          <h3>{{ card.label }}</h3>
+          <p class="analytics-card__value">{{ card.value }}</p>
+          <p class="analytics-card__fraction">{{ card.fraction }}</p>
+          <p class="analytics-card__help">{{ card.help }}</p>
+        </article>
+      {% endfor %}
+    </div>
+  </section>
+
+  <div class="analytics__two-column">
+    <section class="analytics-panel" aria-labelledby="funnel-title">
+      <h2 id="funnel-title">코스 이용 퍼널</h2>
+      <ol class="analytics-funnel">
+        {% for step in funnel %}
+          <li>
+            <div class="analytics-funnel__label">
+              <span>{{ step.label }}</span>
+              <strong>{{ step.display_count }}명</strong>
+              <small>이전 단계 대비 {{ step.previous_rate }}</small>
+            </div>
+            <progress value="{{ step.progress_count }}" max="{{ funnel_max }}">{{ step.display_count }}</progress>
+          </li>
+        {% endfor %}
+      </ol>
+      <p class="analytics__hint">방문은 서버 방문 이벤트, 상세·시작·완주는 동의 후 수신된 화면 전환 이벤트 기준입니다.</p>
+    </section>
+
+    <section class="analytics-panel" aria-labelledby="quality-title">
+      <h2 id="quality-title">데이터 품질</h2>
+      <dl class="analytics-quality">
+        <div><dt>수신한 클라이언트 이벤트</dt><dd>{{ display_client_event_count }}건</dd></div>
+        <div><dt>무결성 저장 완료 이벤트</dt><dd>{{ display_valid_client_event_count }}건</dd></div>
+        <div><dt>수신 데이터 저장 무결성</dt><dd>{{ storage_integrity_rate }}</dd></div>
+        <div><dt>전송 보고 이벤트</dt><dd>{{ display_delivery_report_count }}건</dd></div>
+        <div><dt>전송 거부</dt><dd>{{ display_delivery_rejected }}건</dd></div>
+        <div><dt>전송 포기</dt><dd>{{ display_delivery_dropped }}건</dd></div>
+        <div><dt>최근 전송 대기열</dt><dd>{{ display_latest_queue_depth }}건</dd></div>
+        <div><dt>Django API 활동 시작(진단)</dt><dd>{{ display_authoritative_activity_count }}건</dd></div>
+        <div><dt>Django API 활동 완주(진단)</dt><dd>{{ display_authoritative_completed_count }}건</dd></div>
+        <div><dt>Django API 활동 중단(진단)</dt><dd>{{ display_authoritative_interrupted_count }}건</dd></div>
+        <div><dt>위치 인증 이벤트 전환 준비</dt><dd>{% if location_event_type_ready %}수신 중{% else %}대기 중{% endif %}</dd></div>
+        <div><dt>위치 KPI 분리</dt><dd>서버 인증 / 브라우저 GPS 별도</dd></div>
+      </dl>
+      <p class="analytics__notice">
+        데이터 수집 성공률은 브라우저가 보낸 전송 보고 이벤트를 기준으로 합니다.
+        저장 무결성은 서버에 도착한 이벤트의 소유자·스키마·해시 필드 완전성을 별도로 보여 줍니다.
+        전송 보고는 클라이언트 진단값이므로 사용자 저장소 조작 가능성이 있으며 서버 권위 지표가 아닙니다.
+        코스 시작·완주는 실제 앱 동작 지점에서 생성한 클라이언트 여정 이벤트이며 URL 화면 조회와 분리됩니다.
+        브라우저 GPS 결과와 전송 보고는 조작 가능한 참고 지표이고, Django API 활동·위치 인증 수치는 서버 권위 진단값입니다.
+      </p>
+    </section>
+  </div>
+
+  <section class="analytics-panel" aria-labelledby="trend-title">
+    <h2 id="trend-title">일별 추이</h2>
+    <div class="analytics-table-wrap">
+      <table class="analytics-table">
+        <thead>
+          <tr>
+            <th scope="col">날짜</th>
+            <th scope="col">방문</th>
+            <th scope="col">상세 조회</th>
+            <th scope="col">시작</th>
+            <th scope="col">완주</th>
+            <th scope="col">규모</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in trend %}
+            <tr>
+              <th scope="row">{{ row.date|date:"m-d" }}</th>
+              <td>{{ row.display_visits }}</td>
+              <td>{{ row.display_detail_views }}</td>
+              <td>{{ row.display_starts }}</td>
+              <td>{{ row.display_completions }}</td>
+              <td><progress value="{{ row.progress_total }}" max="{{ trend_max }}">{{ row.display_total }}</progress></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="analytics-panel" aria-labelledby="course-table-title">
+    <h2 id="course-table-title">코스별 성과</h2>
+    <div class="analytics-table-wrap">
+      <table class="analytics-table">
+        <thead>
+          <tr>
+            <th scope="col">코스</th>
+            <th scope="col">상세 조회</th>
+            <th scope="col">시작</th>
+            <th scope="col">조회→시작</th>
+            <th scope="col">완주</th>
+            <th scope="col">완주율</th>
+            <th scope="col">중단률</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in course_stats %}
+            <tr>
+              <th scope="row">{{ row.name }}</th>
+              <td>{{ row.display_detail_views }}</td>
+              <td>{{ row.display_starts }}</td>
+              <td>{{ row.start_rate }}</td>
+              <td>{{ row.display_completed }}</td>
+              <td>{{ row.completion_rate }}</td>
+              <td>{{ row.interruption_rate }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="7">표시할 코스가 없습니다.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="analytics__definitions" aria-labelledby="definition-title">
+    <h2 id="definition-title">집계 원칙</h2>
+    <ul>
+      <li>클라이언트가 보낸 발생 시각 대신 서버 수신 시각을 사용합니다.</li>
+      <li>시작·완주율은 각각 활동 화면과 완주 화면을 방문한 고유 사용자 기준입니다.</li>
+      <li>중단은 24시간이 지난 프로필·세션·코스 시작 중 이후 완주 화면이 없는 여정으로 판정합니다.</li>
+      <li>맛집 노출 이벤트가 아직 수집되지 않은 기간에는 맛집 클릭률을 계산하지 않습니다.</li>
+      <li>코스 필터는 코스·맛집·인증 지표에 적용되며 서비스 전체 방문·재방문·제주방 지표는 전체 기준입니다.</li>
+      <li>개별 이용 행태가 추정되지 않도록 5명 미만인 화면 집계값은 숨깁니다.</li>
+      <li>현재 동의 상태이며 각 기록 시각이 최신 분석 동의 시각 이후인 데이터만 포함합니다.</li>
+    </ul>
+  </section>
+</main>
+{% endblock %}

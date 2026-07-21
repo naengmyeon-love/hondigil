@@ -1,4 +1,3 @@
-import json
 import uuid
 from datetime import timedelta
 from io import StringIO
@@ -8,6 +7,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -100,6 +100,7 @@ class APIIntegrationTests(TestCase):
 
     def setUp(self):
         self.client = APIClient(enforce_csrf_checks=True)
+        self.analytics_epoch = str(uuid.uuid4())
         response = self.client.get("/api/v1/bootstrap/")
         self.assertEqual(response.status_code, 200)
         self.csrf = self.client.cookies["csrftoken"].value
@@ -117,6 +118,12 @@ class APIIntegrationTests(TestCase):
             client=client,
             csrf=csrf,
         )
+
+    def grant_analytics(self):
+        response = self.post("/api/v1/analytics/session/", {})
+        if response.status_code in (200, 201):
+            self.analytics_epoch = response.json()["consentEpoch"]
+        return response
 
     def start_activity(self, course_id="saryeoni"):
         response = self.post("/api/v1/activities/", {"courseId": course_id})
@@ -137,6 +144,16 @@ class APIIntegrationTests(TestCase):
         )
         self.assertEqual(rejected.status_code, 403)
         self.assertEqual(rejected.json()["code"], "CSRF_FAILED")
+
+    def test_bootstrap_get_does_not_update_last_seen(self):
+        self.assertEqual(self.register().status_code, 201)
+        profile = AnonymousProfile.objects.get(pk=self.client.session["anonymous_profile_id"])
+        last_seen_at = profile.last_seen_at
+
+        self.assertEqual(self.client.get("/api/v1/bootstrap/").status_code, 200)
+
+        profile.refresh_from_db()
+        self.assertEqual(profile.last_seen_at, last_seen_at)
 
     def test_active_activity_conflict_and_owner_isolation(self):
         self.assertEqual(self.register().status_code, 201)
@@ -222,25 +239,78 @@ class APIIntegrationTests(TestCase):
         self.assertEqual(saved_activity.photo_content_type, "image/png")
         self.assertFalse(hasattr(saved_activity, "photo_name"))
 
-    def test_text_event_is_idempotent_and_rejects_conflicts_and_sensitive_data(self):
+    def test_event_requires_csrf_profile_and_matching_owner(self):
+        payload = {
+            "schemaVersion": 1,
+            "requestId": f"req_{uuid.uuid4()}",
+            "eventType": "page_viewed",
+            "consentEpoch": self.analytics_epoch,
+            "occurredAt": timezone.now().isoformat(),
+            "data": {"page": "home"},
+        }
+        without_csrf = self.client.post("/api/v1/events/", payload, format="json")
+        self.assertEqual(without_csrf.status_code, 403)
+        self.assertEqual(without_csrf.json()["code"], "CSRF_FAILED")
+
+        wrong_origin = self.client.post(
+            "/api/v1/events/",
+            payload,
+            format="json",
+            HTTP_X_CSRFTOKEN=self.csrf,
+            HTTP_ORIGIN="https://attacker.example",
+        )
+        self.assertEqual(wrong_origin.status_code, 403)
+        self.assertEqual(wrong_origin.json()["code"], "CSRF_FAILED")
+
+        without_profile = self.post("/api/v1/events/", payload)
+        self.assertEqual(without_profile.status_code, 401)
+        self.assertEqual(without_profile.json()["code"], "ANALYTICS_PROFILE_REQUIRED")
+
+        self.assertEqual(self.register().status_code, 201)
+        self.assertIn(self.grant_analytics().status_code, (200, 201))
+        payload["consentEpoch"] = self.analytics_epoch
+        text_plain = self.client.generic(
+            "POST",
+            "/api/v1/events/",
+            data="{}",
+            content_type="text/plain;charset=utf-8",
+            HTTP_X_CSRFTOKEN=self.csrf,
+        )
+        self.assertEqual(text_plain.status_code, 415)
+
+        payload["anonymousId"] = f"anon_{uuid.uuid4()}"
+        wrong_owner = self.post("/api/v1/events/", payload)
+        self.assertEqual(wrong_owner.status_code, 403)
+        self.assertEqual(wrong_owner.json()["code"], "FORBIDDEN")
+
+        oversized = dict(payload)
+        oversized["requestId"] = f"req_{uuid.uuid4()}"
+        oversized["anonymousId"] = AnonymousProfile.objects.get(
+            pk=self.client.session["analytics_profile_id"]
+        ).anonymous_id
+        oversized["data"] = {"page": "home", "padding": "x" * (65 * 1024)}
+        too_large = self.post("/api/v1/events/", oversized)
+        self.assertEqual(too_large.status_code, 413)
+        self.assertEqual(too_large.json()["code"], "PAYLOAD_TOO_LARGE")
+
+    def test_json_event_is_idempotent_and_rejects_conflicts_and_sensitive_data(self):
+        self.assertEqual(self.register("방문자").status_code, 201)
+        self.assertIn(self.grant_analytics().status_code, (200, 201))
+        profile = AnonymousProfile.objects.get(pk=self.client.session["analytics_profile_id"])
         request_id = f"req_{uuid.uuid4()}"
         payload = {
             "schemaVersion": 1,
             "requestId": request_id,
-            "eventType": "user_visited",
-            "anonymousId": f"anon_{uuid.uuid4()}",
+            "eventType": "page_viewed",
+            "consentEpoch": self.analytics_epoch,
+            "anonymousId": profile.anonymous_id,
             "nickname": "방문자",
             "occurredAt": timezone.now().isoformat(),
-            "data": {"page": "home", "result": "success"},
+            "data": {"page": "home"},
         }
 
         def send(value):
-            return self.client.generic(
-                "POST",
-                "/api/v1/events/",
-                data=json.dumps(value, ensure_ascii=False),
-                content_type="text/plain;charset=utf-8",
-            )
+            return self.post("/api/v1/events/", value)
 
         first = send(payload)
         duplicate = send(payload)
@@ -248,9 +318,10 @@ class APIIntegrationTests(TestCase):
         self.assertFalse(first.json()["duplicate"])
         self.assertTrue(duplicate.json()["duplicate"])
         self.assertEqual(Event.objects.filter(request_id=request_id).count(), 1)
+        self.assertEqual(Event.objects.get(request_id=request_id).nickname, "")
 
         changed = dict(payload)
-        changed["data"] = {"page": "home", "result": "failure"}
+        changed["data"] = {"page": "history"}
         conflict = send(changed)
         self.assertEqual(conflict.status_code, 409)
         self.assertEqual(conflict.json()["code"], "REQUEST_ID_CONFLICT")
@@ -260,7 +331,7 @@ class APIIntegrationTests(TestCase):
         sensitive["data"] = {"token": "must-not-be-stored"}
         rejected = send(sensitive)
         self.assertEqual(rejected.status_code, 400)
-        self.assertEqual(rejected.json()["code"], "SENSITIVE_DATA_REJECTED")
+        self.assertEqual(rejected.json()["code"], "VALIDATION_ERROR")
 
     def test_course_filters(self):
         response = self.client.get(
@@ -321,10 +392,14 @@ class APIIntegrationTests(TestCase):
 
     def test_me_data_reset_preserves_profile_nickname_and_session(self):
         self.register("기록지우기")
+        self.assertIn(self.grant_analytics().status_code, (200, 201))
         profile_id = self.client.session["anonymous_profile_id"]
         profile = AnonymousProfile.objects.get(pk=profile_id)
+        analytics_profile = AnonymousProfile.objects.get(
+            pk=self.client.session["analytics_profile_id"]
+        )
         Activity.objects.create(profile=profile, course=Course.objects.get(pk="saryeoni"))
-        self.assertGreater(Event.objects.filter(profile=profile).count(), 0)
+        self.assertGreater(Event.objects.filter(profile=analytics_profile).count(), 0)
 
         response = self.client.delete(
             "/api/v1/me/data/",
@@ -338,9 +413,35 @@ class APIIntegrationTests(TestCase):
         self.assertEqual(str(self.client.session["anonymous_profile_id"]), str(profile.id))
         self.assertFalse(Activity.objects.filter(profile=profile).exists())
         self.assertFalse(Event.objects.filter(profile=profile).exists())
+        self.assertTrue(Event.objects.filter(profile=analytics_profile).exists())
         self.assertEqual(self.client.get("/api/v1/me/").status_code, 200)
 
+    def test_full_profile_erasure_deletes_separate_analytics_subject(self):
+        self.assertEqual(self.register("완전삭제").status_code, 201)
+        self.assertIn(self.grant_analytics().status_code, (200, 201))
+        product_id = self.client.session["anonymous_profile_id"]
+        analytics_id = self.client.session["analytics_profile_id"]
+        analytics_profile = AnonymousProfile.objects.get(pk=analytics_id)
+        self.assertTrue(Event.objects.filter(profile=analytics_profile).exists())
+
+        response = self.client.delete(
+            "/api/v1/me/",
+            format="json",
+            HTTP_X_CSRFTOKEN=self.csrf,
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(AnonymousProfile.objects.filter(pk=product_id).exists())
+        self.assertFalse(AnonymousProfile.objects.filter(pk=analytics_id).exists())
+        self.assertFalse(Event.objects.filter(
+            Q(profile_id=analytics_id) | Q(anonymous_id=analytics_profile.anonymous_id)
+        ).exists())
+
     def test_event_ingest_is_rate_limited(self):
+        cache.clear()
+        self.assertEqual(self.register("속도제한").status_code, 201)
+        self.assertIn(self.grant_analytics().status_code, (200, 201))
+        profile = AnonymousProfile.objects.get(pk=self.client.session["analytics_profile_id"])
         cache.clear()
         statuses = []
         with patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"event_ingest": "2/minute"}):
@@ -348,18 +449,14 @@ class APIIntegrationTests(TestCase):
                 payload = {
                     "schemaVersion": 1,
                     "requestId": f"req_{uuid.uuid4()}",
-                    "eventType": "user_visited",
-                    "anonymousId": f"anon_{uuid.uuid4()}",
-                    "nickname": "방문자",
+                    "eventType": "page_viewed",
+                    "consentEpoch": self.analytics_epoch,
+                    "anonymousId": profile.anonymous_id,
+                    "nickname": profile.nickname,
                     "occurredAt": timezone.now().isoformat(),
-                    "data": {"page": "home", "result": "success"},
+                    "data": {"page": "home"},
                 }
-                response = self.client.generic(
-                    "POST",
-                    "/api/v1/events/",
-                    data=json.dumps(payload, ensure_ascii=False),
-                    content_type="text/plain;charset=utf-8",
-                )
+                response = self.post("/api/v1/events/", payload)
                 statuses.append(response.status_code)
         cache.clear()
 

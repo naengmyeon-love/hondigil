@@ -93,3 +93,11 @@ class EventAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
     search_fields = ("request_id", "anonymous_id", "nickname", "profile__nickname")
     date_hierarchy = "received_at"
     list_select_related = ("profile", "course", "restaurant")
+
+    def has_view_permission(self, request, obj=None):
+        """Raw pseudonymous events are restricted to superusers."""
+
+        return bool(request.user.is_active and request.user.is_superuser)
+
+    def has_module_permission(self, request):
+        return self.has_view_permission(request)

@@ -7,6 +7,9 @@
  */
 
 const APP = Object.freeze({
+  // Deprecated in favour of the consent-gated Django/PostgreSQL collector.
+  // Keep false even if an older deployment still has an ingest token configured.
+  LEGACY_EVENT_INGEST_ENABLED: false,
   SHEET_NAME: 'Events',
   TIME_ZONE: 'Asia/Seoul',
   LOCALE: 'ko_KR',
@@ -58,7 +61,8 @@ const APP = Object.freeze({
     'page',
     'user_agent',
     'schema_version',
-    'data_json'
+    'data_json',
+    'payload_hash'
   ])
 });
 
@@ -67,7 +71,12 @@ const PROPERTY_KEYS = Object.freeze({
   ADMIN_LOGIN_ENABLED: 'ADMIN_LOGIN_ENABLED',
   ADMIN_PASSWORD_SETUP_VALUE: 'ADMIN_PASSWORD_SETUP_VALUE',
   ADMIN_PASSWORD_SALT: 'ADMIN_PASSWORD_SALT',
-  ADMIN_PASSWORD_HASH: 'ADMIN_PASSWORD_HASH'
+  ADMIN_PASSWORD_HASH: 'ADMIN_PASSWORD_HASH',
+  EVENT_INGEST_ENABLED: 'EVENT_INGEST_ENABLED',
+  EVENT_INGEST_TOKEN_SETUP_VALUE: 'EVENT_INGEST_TOKEN_SETUP_VALUE',
+  EVENT_INGEST_TOKEN_SALT: 'EVENT_INGEST_TOKEN_SALT',
+  EVENT_INGEST_TOKEN_HASH: 'EVENT_INGEST_TOKEN_HASH',
+  ANONYMOUS_SIGNING_SECRET: 'ANONYMOUS_SIGNING_SECRET'
 });
 
 /**
@@ -76,7 +85,10 @@ const PROPERTY_KEYS = Object.freeze({
  */
 function doGet() {
   return jsonResponse_({
-    ok: true,
+    ok: false,
+    code: 'COLLECTOR_RETIRED',
+    status: 410,
+    message: '이 이벤트 수집기는 종료되었습니다.',
     service: 'hondigil-event-collector',
     schemaVersion: APP.SCHEMA_VERSION,
     serverTime: new Date().toISOString()
@@ -84,33 +96,47 @@ function doGet() {
 }
 
 /**
- * JSON 이벤트 또는 관리자 비밀번호 확인 요청을 처리합니다.
+ * 폐기된 JSON 수집기의 요청을 모두 거부합니다.
  *
- * 중요: Apps Script의 ContentService는 임의의 CORS 응답 헤더를 직접
- * 설정하는 API를 제공하지 않습니다. 브라우저에서는 index.html처럼
- * Content-Type을 text/plain;charset=utf-8로 보내 preflight를 피하세요.
- * 본문 자체는 JSON 문자열이어야 합니다.
+ * Apps Script ContentService는 임의 HTTP 상태 코드를 지정할 수 없으므로 실제
+ * 응답은 200일 수 있습니다. 호출자는 JSON의 ok=false, code, status=410을
+ * 확인해야 합니다. 운영 배포 자체를 중지하고 URL·토큰을 폐기하는 것이 우선입니다.
  */
 function doPost(e) {
   try {
     const payload = parseJsonBody_(e);
 
+    if (!APP.LEGACY_EVENT_INGEST_ENABLED) {
+      throw apiError_(
+        'COLLECTOR_RETIRED',
+        '이 이벤트 수집기는 종료되었습니다.',
+        410
+      );
+    }
+
     if (payload.action === 'admin-login') {
       return handleAdminLogin_(payload);
     }
 
+    requireEventIngestToken_(payload.ingestToken);
     const event = validateAndNormalizeEvent_(payload);
+    const anonymousToken = authorizeAnonymousId_(event, payload.anonymousToken);
+    event.payloadHash = eventPayloadHash_(event);
     const writeResult = appendEventSafely_(event);
 
-    return jsonResponse_({
+    const response = {
       ok: true,
       accepted: true,
       duplicate: writeResult.duplicate,
       requestId: event.requestId,
-      anonymousId: writeResult.anonymousId || event.anonymousId,
+      anonymousId: event.anonymousId,
       anonymousIdGenerated: event.anonymousIdGenerated,
       serverTime: new Date().toISOString()
-    });
+    };
+    if (event.anonymousIdGenerated) {
+      response.anonymousToken = anonymousToken;
+    }
+    return jsonResponse_(response);
   } catch (error) {
     // 사용자 데이터나 비밀번호를 로그에 남기지 않습니다.
     console.error('[hondigil] ' + (error.code || 'INTERNAL_ERROR') + ': ' + error.message);
@@ -197,6 +223,76 @@ function clearAdminPassword() {
   properties.deleteProperty(PROPERTY_KEYS.ADMIN_PASSWORD_HASH);
   properties.setProperty(PROPERTY_KEYS.ADMIN_LOGIN_ENABLED, 'false');
   return { ok: true };
+}
+
+/**
+ * 서버 간 이벤트 수집 토큰을 설정합니다. 브라우저 JavaScript에는 넣지 마세요.
+ * Apps Script 편집기에서 매개변수 없이 실행할 때는 스크립트 속성의
+ * EVENT_INGEST_TOKEN_SETUP_VALUE를 읽고 평문 설정값을 즉시 삭제합니다.
+ */
+function setEventIngestToken(token) {
+  const properties = PropertiesService.getScriptProperties();
+  const candidate = String(
+    token || properties.getProperty(PROPERTY_KEYS.EVENT_INGEST_TOKEN_SETUP_VALUE) || ''
+  );
+  if (candidate.length < 32 || candidate.length > 256) {
+    throw new Error('이벤트 수집 토큰은 32자 이상 256자 이하로 설정해 주세요.');
+  }
+
+  const salt = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  properties.setProperties({
+    [PROPERTY_KEYS.EVENT_INGEST_TOKEN_SALT]: salt,
+    [PROPERTY_KEYS.EVENT_INGEST_TOKEN_HASH]: sha256_(salt + ':' + candidate),
+    [PROPERTY_KEYS.EVENT_INGEST_ENABLED]: 'true'
+  });
+  properties.deleteProperty(PROPERTY_KEYS.EVENT_INGEST_TOKEN_SETUP_VALUE);
+  ensureAnonymousSigningSecret_();
+  return { ok: true };
+}
+
+/** 이벤트 수집을 즉시 비활성화하고 저장된 토큰 해시를 삭제합니다. */
+function clearEventIngestToken() {
+  const properties = PropertiesService.getScriptProperties();
+  properties.deleteProperty(PROPERTY_KEYS.EVENT_INGEST_TOKEN_SALT);
+  properties.deleteProperty(PROPERTY_KEYS.EVENT_INGEST_TOKEN_HASH);
+  properties.setProperty(PROPERTY_KEYS.EVENT_INGEST_ENABLED, 'false');
+  return { ok: true };
+}
+
+function requireEventIngestToken_(candidate) {
+  const properties = PropertiesService.getScriptProperties();
+  const enabled = properties.getProperty(PROPERTY_KEYS.EVENT_INGEST_ENABLED) === 'true';
+  const salt = properties.getProperty(PROPERTY_KEYS.EVENT_INGEST_TOKEN_SALT) || '';
+  const expected = properties.getProperty(PROPERTY_KEYS.EVENT_INGEST_TOKEN_HASH) || '';
+  const value = typeof candidate === 'string' ? candidate : '';
+  const actual = salt && value.length <= 256 ? sha256_(salt + ':' + value) : '';
+  if (!enabled || !expected || !constantTimeEquals_(actual, expected)) {
+    throw apiError_('EVENT_INGEST_FORBIDDEN', '이벤트 수집 권한을 확인할 수 없습니다.', 403);
+  }
+}
+
+function ensureAnonymousSigningSecret_() {
+  const properties = PropertiesService.getScriptProperties();
+  let secret = properties.getProperty(PROPERTY_KEYS.ANONYMOUS_SIGNING_SECRET) || '';
+  if (!secret) {
+    secret = Utilities.getUuid().replace(/-/g, '') +
+      Utilities.getUuid().replace(/-/g, '') +
+      Utilities.getUuid().replace(/-/g, '');
+    properties.setProperty(PROPERTY_KEYS.ANONYMOUS_SIGNING_SECRET, secret);
+  }
+  return secret;
+}
+
+function signAnonymousId_(anonymousId) {
+  return hmacSha256_(anonymousId, ensureAnonymousSigningSecret_());
+}
+
+function authorizeAnonymousId_(event, candidateToken) {
+  const expected = signAnonymousId_(event.anonymousId);
+  if (!event.anonymousIdGenerated && !constantTimeEquals_(String(candidateToken || ''), expected)) {
+    throw apiError_('ANONYMOUS_OWNER_FORBIDDEN', '익명 사용자 소유권을 확인할 수 없습니다.', 403);
+  }
+  return expected;
 }
 
 function handleAdminLogin_(payload) {
@@ -353,9 +449,19 @@ function appendEventSafely_(event) {
     // 클라이언트 재시도 시 같은 requestId가 다시 적재되지 않게 합니다.
     const existingRequestCell = findRequestId_(sheet, event.requestId);
     if (existingRequestCell) {
+      const row = existingRequestCell.getRow();
+      const storedAnonymousId = sheet.getRange(row, 5).getDisplayValue();
+      const payloadHashColumn = APP.HEADERS.indexOf('payload_hash') + 1;
+      const storedPayloadHash = sheet.getRange(row, payloadHashColumn).getDisplayValue();
+      if (storedAnonymousId !== event.anonymousId) {
+        throw apiError_('ANONYMOUS_OWNER_FORBIDDEN', '다른 사용자의 요청입니다.', 403);
+      }
+      if (!storedPayloadHash || !constantTimeEquals_(storedPayloadHash, event.payloadHash)) {
+        throw apiError_('REQUEST_ID_CONFLICT', '같은 requestId에 다른 이벤트 내용이 있습니다.', 409);
+      }
       return {
         duplicate: true,
-        anonymousId: sheet.getRange(existingRequestCell.getRow(), 5).getDisplayValue()
+        anonymousId: event.anonymousId
       };
     }
 
@@ -380,7 +486,8 @@ function appendEventSafely_(event) {
       safeSheetText_(event.page),
       safeSheetText_(event.userAgent),
       event.schemaVersion,
-      event.dataJson
+      event.dataJson,
+      safeSheetText_(event.payloadHash)
     ]);
 
     return { duplicate: false, anonymousId: event.anonymousId };
@@ -417,8 +524,12 @@ function ensureEventsSheet_(spreadsheet) {
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, APP.HEADERS.length).setValues([APP.HEADERS.slice()]);
   } else {
-    const currentHeaders = sheet.getRange(1, 1, 1, APP.HEADERS.length).getDisplayValues()[0];
-    if (currentHeaders.join('|') !== APP.HEADERS.join('|')) {
+    const legacyHeaders = APP.HEADERS.slice(0, -1);
+    const currentLegacyHeaders = sheet.getRange(1, 1, 1, legacyHeaders.length).getDisplayValues()[0];
+    const payloadHashHeader = sheet.getRange(1, APP.HEADERS.length).getDisplayValue();
+    if (currentLegacyHeaders.join('|') === legacyHeaders.join('|') && !payloadHashHeader) {
+      sheet.getRange(1, APP.HEADERS.length).setValue('payload_hash');
+    } else if (currentLegacyHeaders.join('|') !== legacyHeaders.join('|') || payloadHashHeader !== 'payload_hash') {
       throw apiError_(
         'INVALID_SHEET_HEADER',
         'Events 시트의 첫 행 열 구조를 README와 맞춰 주세요.',
@@ -461,6 +572,28 @@ function normalizeAnonymousId_(value) {
     throw apiError_('INVALID_ANONYMOUS_ID', 'anonymousId 형식을 확인해 주세요.', 400);
   }
   return { value: anonymousId, generated: false };
+}
+
+function eventPayloadHash_(event) {
+  return sha256_(JSON.stringify({
+    requestId: event.requestId,
+    eventType: event.eventType,
+    anonymousId: event.anonymousId,
+    nickname: event.nickname,
+    occurredAt: event.occurredAt.toISOString(),
+    courseId: event.courseId,
+    courseName: event.courseName,
+    restaurantId: event.restaurantId,
+    restaurantName: event.restaurantName,
+    result: event.result,
+    location: event.location,
+    target: event.target,
+    destinationUrl: event.destinationUrl,
+    page: event.page,
+    userAgent: event.userAgent,
+    schemaVersion: event.schemaVersion,
+    dataJson: event.dataJson
+  }));
 }
 
 function normalizeOccurredAt_(value) {
@@ -584,6 +717,15 @@ function sha256_(value) {
   const bytes = Utilities.computeDigest(
     Utilities.DigestAlgorithm.SHA_256,
     value,
+    Utilities.Charset.UTF_8
+  );
+  return Utilities.base64EncodeWebSafe(bytes).replace(/=+$/g, '');
+}
+
+function hmacSha256_(value, secret) {
+  const bytes = Utilities.computeHmacSha256Signature(
+    value,
+    secret,
     Utilities.Charset.UTF_8
   );
   return Utilities.base64EncodeWebSafe(bytes).replace(/=+$/g, '');

@@ -2,6 +2,7 @@ services:
   - type: web
     name: hondigil-api
     runtime: python
+    region: singapore
     plan: free
     buildCommand: bash build.sh
     startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 120
@@ -14,11 +15,13 @@ services:
       - key: DEBUG
         value: "False"
       - key: ALLOWED_HOSTS
-        value: api.hondigil.com,.onrender.com
+        value: api.hondigil.com,hondigil-api.onrender.com
+      - key: PUBLIC_FRONTEND_URL
+        value: https://hondigil.com/
       - key: CORS_ALLOWED_ORIGINS
-        value: https://hondigil.com,https://www.hondigil.com
+        value: https://hondigil.com
       - key: CSRF_TRUSTED_ORIGINS
-        value: https://hondigil.com,https://www.hondigil.com
+        value: https://hondigil.com
       - key: SESSION_COOKIE_SECURE
         value: "True"
       - key: CSRF_COOKIE_SECURE
@@ -33,3 +36,54 @@ services:
         value: "True"
       - key: WEB_CONCURRENCY
         value: "2"
+      - key: EVENT_INGEST_THROTTLE_RATE
+        value: 120/hour
+      - key: API_WRITE_THROTTLE_RATE
+        value: 120/hour
+      - key: TRUSTED_PROXY_COUNT
+        value: "1"
+      - key: ANALYTICS_RETENTION_DAYS
+        value: "180"
+      - key: SESSION_COOKIE_AGE
+        value: "16156800"
+      - key: ADMIN_SESSION_AGE
+        value: "28800"
+      - key: ADMIN_LOGIN_THROTTLE_LIMIT
+        value: "10"
+      - key: ADMIN_LOGIN_THROTTLE_WINDOW
+        value: "900"
+      - key: CSRF_COOKIE_HTTPONLY
+        value: "True"
+
+  - type: cron
+    name: hondigil-analytics-retention
+    runtime: python
+    region: singapore
+    plan: starter
+    # Render cron schedules use UTC. 18:17 UTC is 03:17 KST the next day.
+    schedule: "17 18 * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python manage.py purge_analytics
+    envVars:
+      - key: DATABASE_URL
+        fromService:
+          type: web
+          name: hondigil-api
+          envVarKey: DATABASE_URL
+      - key: SECRET_KEY
+        fromService:
+          type: web
+          name: hondigil-api
+          envVarKey: SECRET_KEY
+      - key: DEBUG
+        value: "False"
+      - key: ALLOWED_HOSTS
+        value: retention.invalid
+      - key: SESSION_COOKIE_SECURE
+        value: "True"
+      - key: CSRF_COOKIE_SECURE
+        value: "True"
+      - key: ANALYTICS_RETENTION_DAYS
+        value: "180"
+      - key: SESSION_COOKIE_AGE
+        value: "16156800"

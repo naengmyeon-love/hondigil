@@ -14,6 +14,7 @@ urlpatterns = [
     path("me/summary/", views.MeSummaryView.as_view(), name="me-summary"),
     path("me/nickname/", views.MeNicknameView.as_view(), name="me-nickname"),
     path("me/data/", views.MeDataView.as_view(), name="me-data"),
+    path("me/analytics/", views.AnalyticsDataView.as_view(), name="me-analytics"),
     path("me/", views.MeView.as_view(), name="me"),
     path("courses/", views.CourseListView.as_view(), name="course-list"),
     path("courses/<slug:course_id>/", views.CourseDetailView.as_view(), name="course-detail"),
@@ -30,6 +31,8 @@ urlpatterns = [
     path("completions/", views.CompletionListView.as_view(), name="completion-list"),
     path("completions/<uuid:completion_id>/", views.CompletionDetailView.as_view(), name="completion-detail"),
     path("events/", views.EventView.as_view(), name="event-create"),
+    path("events/batch/", views.EventBatchView.as_view(), name="event-batch"),
+    path("analytics/session/", views.AnalyticsSessionView.as_view(), name="analytics-session"),
     path("events/health/", views.EventHealthView.as_view(), name="event-health"),
     path("health/", views.HealthView.as_view(), name="health"),
 ]

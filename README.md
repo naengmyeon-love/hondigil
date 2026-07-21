@@ -1,17 +1,26 @@
 # 혼디길 MVP
 
-제주에서 가볍게 걷고 쉬며, 완주 기록과 주변 로컬 맛집을 만나는 모바일 우선 웹페이지입니다. `index.html`은 별도 빌드 없이 브라우저 `localStorage`를 먼저 사용하는 오프라인 우선 화면으로 동작합니다. Django 백엔드에서 실행하면 같은 화면이 `/api/v1` 연결을 확인한 뒤 익명 세션, 코스·맛집, 활동 시작·중단, 위치·사진 메타데이터 인증, 완주 기록과 이벤트를 서버에도 동기화하고 Django 관리자 기능을 제공합니다.
+제주에서 가볍게 걷고 쉬며, 완주 기록과 주변 로컬 맛집을 만나는 모바일 우선 웹페이지입니다. `index.html`은 `static/assets/`의 CSS와 JavaScript ES 모듈을 불러오며, 별도 패키지 설치나 빌드 없이 브라우저 `localStorage`를 사용하는 정적 화면으로 동작합니다. Django 백엔드에서 실행하면 같은 진입 화면과 정적 파일 구조를 그대로 사용합니다.
 
 백엔드 설치와 실행은 [BACKEND.md](BACKEND.md)를 먼저 확인해 주세요. 권장 실행 주소는 `http://127.0.0.1:8000/`이며, Django는 기존 `index.html`을 시작 화면으로 그대로 제공합니다.
 
-네트워크 또는 백엔드 연결이 끊겨도 화면의 로컬 상태를 유지해 기본 흐름을 계속 사용할 수 있으며, 다시 연결되면 서버 상태를 조회하고 보낼 수 있는 변경을 동기화합니다. 이 동작은 같은 브라우저의 익명 세션을 위한 것으로 회원 계정이나 기기 간 동기화는 아닙니다. Google Sheets 이벤트 수집은 **선택 기능**이며, Apps Script를 설치하지 않거나 URL을 비워 둬도 로컬 기능과 Django 연동은 동작합니다.
+네트워크 또는 백엔드 연결이 끊겨도 화면의 로컬 상태를 유지해 기본 흐름을 계속 사용할 수 있습니다. 이용자가 선택 동의한 경우에만 화면·코스·맛집 이용 이벤트를 암호화된 Django API로 보내며, 실패한 이벤트는 최대 200개·7일 범위에서 재전송합니다. 별명과 GPS 좌표는 분석 이벤트에 포함하지 않습니다. Google Sheets 수집기는 폐기되었고 `Code.gs`는 모든 요청을 `ok=false`, `status=410` JSON으로 거부합니다. Apps Script 제약상 실제 HTTP 상태는 200일 수 있으므로 기존 웹 앱 배포 자체를 중지해야 합니다.
 
 ## 파일 구성
 
 | 파일 | 역할 |
 | --- | --- |
-| `index.html` | HTML, CSS, JavaScript, 샘플 데이터를 모두 포함한 실행 파일 |
-| `Code.gs` | 선택형 Google Apps Script 이벤트 수집 웹 앱 |
+| `index.html` | 공통 문서 구조와 정적 자원 경로만 담은 GitHub Pages 진입점 |
+| `static/assets/css/styles.css` | 반응형 레이아웃과 전체 UI 스타일 |
+| `static/assets/js/app.js` | 화면 렌더링, 상태, 지도, GPS와 사용자 이벤트 진입점 |
+| `static/assets/js/core/geo.js` | 경로 디코딩, 거리 계산과 경로 길이 보정 유틸리티 |
+| `static/assets/js/data/navigation.js` | 공통 내비게이션 항목 |
+| `static/assets/js/data/courses.js` | 코스 메타데이터와 기본 좌표 |
+| `static/assets/js/data/route-shapes.js` | OpenStreetMap 보행 경로 인코딩 데이터 |
+| `static/assets/js/data/restaurants.js` | 코스 주변 식당과 실제 지도 좌표 데이터 |
+| `static/assets/js/data/legal.js` | 이용약관, 개인정보와 위치정보 안내 문구 |
+| `static/assets/` | 혼디길 전용 제주 이미지와 정적 프런트엔드 자원 |
+| `Code.gs` | 비활성화된 레거시 Apps Script 수집기(신규 배포 금지) |
 | `README.md` | 실행, 배포, Sheets 연동, 제한 및 테스트 안내 |
 | `manage.py`, `config/`, `api/` | Django 설정, 데이터 모델, REST API, 관리자 및 자동 테스트 |
 | `requirements.txt` | Python 3.14.6·Django 6.0.7 기준 고정 백엔드 의존성 |
@@ -22,9 +31,7 @@
 
 ### 빠른 확인
 
-`index.html`을 더블 클릭해 브라우저에서 열면 닉네임 등록, 코스 탐색, 기록 저장 등 `localStorage` 기반 로컬 기능을 확인할 수 있습니다. 이 방식에서는 Django 세션·API·관리자 기능을 사용하지 않습니다.
-
-다만 위치 권한은 브라우저 정책상 `file://` 주소에서 제한될 수 있습니다. GPS를 포함해 확인하려면 `localhost`로 실행하는 편이 안전합니다.
+프런트엔드는 브라우저 표준 ES 모듈을 사용하므로 `index.html`을 `file://`로 더블 클릭하지 말고 아래 로컬 정적 서버 또는 Django 개발 서버로 실행합니다. npm 설치나 번들링은 필요하지 않습니다. GPS 권한도 브라우저 정책상 `localhost` 또는 HTTPS에서 확인해야 합니다.
 
 ### 권장 실행 방법
 
@@ -33,7 +40,7 @@
 ```powershell
 .\.venv\Scripts\Activate.ps1
 python manage.py migrate
-python manage.py seed_demo
+python manage.py seed_web_catalog
 python manage.py runserver
 ```
 
@@ -59,13 +66,13 @@ GitHub Pages와 Cloudflare Pages의 정적 배포만으로는 Python/Django가 �
 
 ### GitHub Pages
 
-1. `index.html`, `Code.gs`, `README.md`를 저장소 최상위에 올립니다.
+1. `index.html`, `.nojekyll`, `static/` 디렉터리를 포함한 저장소 파일을 브랜치에 올립니다.
 2. GitHub 저장소의 **Settings → Pages**로 이동합니다.
 3. 배포 소스를 **Deploy from a branch**로 선택합니다.
 4. 사용할 브랜치와 `/ (root)` 폴더를 선택해 저장합니다.
 5. 표시된 `https://<계정>.github.io/<저장소>/` 주소에서 확인합니다.
 
-`Code.gs`와 Django 백엔드는 GitHub Pages에서 실행되지 않습니다. Apps Script는 편집기에, Django는 Python을 실행할 수 있는 호스팅에 각각 별도로 배포해야 합니다.
+`Code.gs`와 Django 백엔드는 GitHub Pages에서 실행되지 않습니다. 분석 기능에는 Django API가 필요하며 레거시 Apps Script는 새로 배포하지 않습니다.
 
 ### Cloudflare Pages
 
@@ -76,9 +83,36 @@ Git 저장소를 연결하는 경우 다음처럼 설정합니다.
 - Build output directory: `.`
 - Root directory: 저장소 최상위
 
-또는 Cloudflare Pages의 정적 파일 직접 업로드 기능으로 세 파일이 있는 폴더를 올립니다. 배포 뒤 발급된 HTTPS 주소에서 GPS 권한, 외부 링크, 모바일 하단 메뉴를 다시 확인합니다.
+또는 Cloudflare Pages의 정적 파일 직접 업로드 기능으로 저장소 루트의 공개 파일 전체를 올립니다. `index.html`, `_headers`, `.nojekyll`, `static/`이 함께 배포되어야 하며 `.env`, `.git`, `.wrangler`, Django 소스와 로컬 DB는 업로드하지 않습니다. 배포 뒤 발급된 HTTPS 주소에서 GPS 권한, 보안 헤더, 외부 링크와 모바일 하단 메뉴를 다시 확인합니다.
 
-## Google Sheets 이벤트 수집 구조
+운영 구성은 **Cloudflare Pages(정적 프런트엔드) + Render Django API/Gunicorn + PostgreSQL**입니다. `render.yaml`에는 웹 서비스와 매일 03:17 KST에 180일 초과 분석 데이터를 지우는 cron이 정의되어 있습니다. Render cron은 무료 플랜이 없어 생성 전에 비용을 확인해야 합니다. 실제 도메인·DB·비밀값은 저장소에 넣지 않고 호스팅 환경 변수로 주입합니다. 분석 동의 저장소가 출처별로 갈라지지 않도록 공개 프런트엔드는 `https://hondigil.com` 하나만 API CORS·CSRF에 허용하고 `www`는 Cloudflare에서 canonical 주소로 리디렉션합니다.
+
+## KPI 수집과 관리자 대시보드
+
+브라우저는 설정에서 명시적으로 동의한 경우에만 `/api/v1/analytics/session/`으로 별명과 분리된 익명 분석 프로필을 만듭니다. 이벤트는 허용 목록, 동의 epoch, CSRF, 세션 소유권, 64KB 요청 제한, 배치당 20개 제한, IP·프로필 속도 제한과 `requestId` 중복 방지를 통과해야 저장됩니다. 오프라인 대기열은 최대 200개·7일이며 여러 탭의 전송은 짧은 소유권 lease로 조정합니다.
+
+| KPI | 집계식 |
+| --- | --- |
+| 코스 상세 조회율 | 코스 상세 조회 고유 사용자 ÷ 서버 방문 고유 사용자 |
+| 코스 시작률 | 실제 GPS 흐름 시작 고유 사용자 ÷ 코스 상세 조회 고유 사용자 |
+| 코스 완주율 | 같은 익명 여정의 실제 GPS 흐름 완료 고유 사용자 ÷ 시작 고유 사용자 |
+| 위치 인증 성공률 | Django가 판정한 출발·도착 인증 성공 시도 ÷ 전체 서버 인증 시도 |
+| 브라우저 GPS 획득률 | 최초 좌표 획득 성공 이벤트 ÷ GPS 결과 이벤트(좌표 미수집, 참고 지표) |
+| 맛집 클릭률 | 맛집 클릭 고유 사용자 ÷ 화면에 50% 이상 노출된 고유 사용자 |
+| 길찾기 클릭률 | 길찾기 클릭 고유 사용자 ÷ 맛집 클릭 고유 사용자 |
+| 나의 제주방 방문률 | 제주방 방문 고유 사용자 ÷ 서버 방문 고유 사용자 |
+| 재방문율 | 한국 시간 기준 서로 다른 날에 2일 이상 방문한 사용자 ÷ 방문 사용자 |
+| 사용자별 평균 코스 이용 횟수 | 실제 GPS 흐름 시작 건수 ÷ 서버 방문 고유 사용자 |
+| 코스 진행 중 중단률 | 시작 후 24시간이 지났고 같은 여정 완료가 없는 여정 ÷ 24시간이 지난 시작 여정 |
+| 관리자 데이터 수집 성공률 | 브라우저가 확인한 ACK 수 ÷ ACK+영구 거부+로컬 폐기(아직 대기 중인 건 제외) |
+
+대시보드는 `/admin/analytics/`에서 확인합니다. `is_staff`와 전용 `api.view_analytics_dashboard` 권한이 모두 필요하고, 원본 이벤트 화면은 superuser만 볼 수 있습니다. 날짜·코스 필터, KPI 카드, 이용 퍼널, 일별 추이, 코스별 표와 데이터 품질 진단을 제공하며 서버 수신 시각만 사용합니다. 어떤 조각이든 서로 다른 분석 프로필이 5명 미만이면 정확한 값·분수·그래프를 숨깁니다.
+
+GPS 좌표는 인증 거리 계산 직후 폐기하며 이벤트나 인증 시도 DB 행에 저장하지 않습니다. 현재 동의 epoch 이후 데이터만 집계하고 원본은 최대 180일 보관합니다. `render.yaml`의 일일 cron 또는 `python manage.py purge_analytics`로 만료 데이터를 삭제하고 DB 백업도 같은 상한에 맞춰야 합니다.
+
+## 폐기된 Google Sheets 이벤트 수집 구조
+
+> 아래 내용은 기존 배포 정리를 위한 기록입니다. `Code.gs`는 `LEGACY_EVENT_INGEST_ENABLED=false`로 고정되어 있으며 신규 KPI 수집에 사용하지 않습니다. 기존 Apps Script 배포를 중지하고 수집 토큰을 폐기한 뒤, Sheets의 위치·닉네임·User-Agent·URL 열을 삭제하세요.
 
 연동 시 모든 이벤트는 `Events`라는 한 시트에 한 행씩 추가됩니다. `setupSheets()`가 시트와 헤더를 자동으로 준비합니다.
 
@@ -124,7 +158,9 @@ Git 저장소를 연결하는 경우 다음처럼 설정합니다.
 
 사진 원본 또는 Base64 문자열은 Sheets로 전송하지 않습니다. 사진은 MVP에서 현재 브라우저의 미리보기와 인증 여부 확인에만 사용합니다.
 
-## Apps Script 설치 및 배포
+## [폐기됨] Apps Script 설치 및 배포 기록 — 실행 금지
+
+> 아래 절은 기존 배포를 찾아 제거하기 위한 과거 기록입니다. 새 웹 앱을 만들거나 `LEGACY_EVENT_INGEST_ENABLED`를 변경하지 마세요. 신규 통계는 Django API만 사용합니다.
 
 ### 1. 스프레드시트와 스크립트 만들기
 
@@ -133,95 +169,76 @@ Git 저장소를 연결하는 경우 다음처럼 설정합니다.
 3. 기본 `Code.gs` 내용을 지우고 이 폴더의 `Code.gs` 전체를 붙여 넣어 저장합니다.
 4. 함수 목록에서 `setupSheets`를 선택해 한 번 실행합니다.
 5. 첫 실행 권한 요청을 승인합니다.
-6. 스프레드시트에 `Events` 시트와 20개 열이 생겼는지 확인합니다.
+6. 스프레드시트에 `Events` 시트와 21개 열이 생겼는지 확인합니다.
 
 `setupSheets()`는 웹 앱 실행 때 대상 시트를 안정적으로 찾도록 현재 스프레드시트 ID를 Script Properties의 `SPREADSHEET_ID`에 저장합니다. 스프레드시트에 바인딩하지 않은 독립 Apps Script 프로젝트라면 실행 전에 **프로젝트 설정 → 스크립트 속성**에 `SPREADSHEET_ID`를 직접 추가합니다. 값은 스프레드시트 URL의 `/d/`와 `/edit` 사이 문자열입니다.
+
+이 절은 기존 배포의 구조를 식별해 정리하기 위한 기록일 뿐입니다. `LEGACY_EVENT_INGEST_ENABLED`를 변경하거나 토큰을 다시 설정하지 마세요. 기존 배포에서는 `clearEventIngestToken`으로 토큰을 제거한 뒤 웹 앱 배포와 연결된 스프레드시트를 폐기합니다.
 
 ### 2. 웹 앱 배포
 
 1. Apps Script 우측 상단의 **배포 → 새 배포**를 누릅니다.
 2. 유형으로 **웹 앱**을 선택합니다.
 3. 실행 사용자는 **나**로 설정합니다.
-4. 접근 권한은 정적 웹페이지에서 이벤트를 받을 수 있는 범위로 설정합니다. 공개 MVP 테스트라면 일반적으로 **모든 사용자**가 필요합니다.
+4. 접근 권한은 호출할 서버가 접근 가능한 최소 범위로 설정합니다. **모든 사용자**로 공개하더라도 유효한 수집 토큰과 익명 ID 서명이 없으면 이벤트는 거부됩니다.
 5. 배포하고 권한을 승인합니다.
 6. 발급된 `/exec`로 끝나는 웹 앱 URL을 복사합니다. `/dev` URL은 편집 권한이 있는 개발 테스트용이므로 정적 배포에 사용하지 않습니다.
 
 코드를 수정한 뒤에는 **배포 → 배포 관리 → 수정 → 새 버전**으로 다시 배포해야 운영 `/exec` 주소에 반영됩니다.
 
-### 3. `index.html`에 URL 설정
+### 3. 신뢰 가능한 서버에서 호출
 
-`index.html`의 JavaScript 시작 부분에 있는 `APP_CONFIG` 설정 객체에서 `APPS_SCRIPT_URL`을 검색합니다.
+Apps Script 수집 토큰은 브라우저에서 숨길 수 없으므로 정적 프런트엔드가 `/exec` 주소를 직접 호출하지 않습니다. 브라우저는 같은 출처의 Django API처럼 CSRF와 세션 소유권을 검증하는 서버만 호출하고, Sheets 복제가 필요하면 그 서버가 Apps Script를 서버 간 요청으로 호출합니다.
 
-```javascript
-const APP_CONFIG = {
-  APPS_SCRIPT_URL: 'https://script.google.com/macros/s/배포_ID/exec',
-  DJANGO_API_URL: '/api/v1',
-  DATA_SYNC_ENABLED: true,
-  DEVELOPMENT_MODE: false,
-  ALLOW_LOCATION_TEST: false,
-  ADMIN_ENABLED: false,
-  GPS_RADIUS_METERS: 250
-};
-```
+### 4. 서버 간 전송 형식
 
-- `APP_CONFIG.APPS_SCRIPT_URL`에 위에서 복사한 `/exec` URL을 넣습니다.
-- `APP_CONFIG.DJANGO_API_URL`은 Django와 같은 출처에서 실행할 때 기본값 `/api/v1`을 사용합니다. 별도 출처의 API를 사용하면 전체 HTTPS 주소와 서버 CORS·CSRF 설정을 함께 바꿉니다.
-- `APP_CONFIG.DATA_SYNC_ENABLED`는 Django 또는 Apps Script로 서비스 이벤트를 보낼 때 `true`로 둡니다.
-- Apps Script URL이 빈 문자열이면 Sheets 전송만 건너뜁니다. Django 핵심 데이터 연동은 `DJANGO_API_URL`과 백엔드 연결 상태에 따라 별도로 동작합니다.
-- 개발 중 모든 이벤트 전송을 끄려면 `DATA_SYNC_ENABLED`를 `false`로 바꿉니다.
-
-| 설정 | 의미 | 운영 권장값 |
-| --- | --- | --- |
-| `APP_CONFIG.APPS_SCRIPT_URL` | 배포된 Apps Script `/exec` 주소 | 실제 URL |
-| `APP_CONFIG.DJANGO_API_URL` | 익명 세션과 코스·활동·인증·완주 API 기본 주소 | 같은 출처는 `/api/v1` |
-| `APP_CONFIG.DATA_SYNC_ENABLED` | Django·Sheets 이벤트 전송 사용 여부 | 연동 시 `true` |
-| `APP_CONFIG.DEVELOPMENT_MODE` | 전체 인증 흐름을 빠르게 시험하는 개발 기능 표시 | `false` |
-| `APP_CONFIG.ALLOW_LOCATION_TEST` | 실제 GPS 없이 위치 인증하는 테스트 버튼 허용 | `false` |
-| `APP_CONFIG.ADMIN_ENABLED` | 관리자 데모 화면 진입 허용 | 인증 교체 전 `false` 권장 |
-| `APP_CONFIG.GPS_RADIUS_METERS` | 출발·도착 좌표 인증 반경(미터) | 현장 측정 후 결정 |
-
-`DEVELOPMENT_MODE`와 `ALLOW_LOCATION_TEST`의 기본값은 모두 `false`입니다. 실제 GPS 없이 위치 인증과 완주 흐름을 로컬에서만 시험할 때 두 값을 잠시 `true`로 바꿀 수 있습니다. 이 우회는 실제 위치 검증이 아니므로 테스트를 마친 즉시 둘 다 `false`로 되돌리고, `true`인 파일을 공개 저장소나 운영 배포에 올리지 않습니다.
-
-설정 이름은 배포본 `index.html`에서 대문자 문자열로 검색하면 바로 찾을 수 있습니다. 비밀 키를 URL이나 HTML 요소, 화면 텍스트에 넣지 마세요.
-
-### 4. 브라우저 전송 형식
-
-Apps Script `ContentService`는 코드에서 임의의 CORS 응답 헤더를 설정할 수 없습니다. 그래서 프런트엔드는 CORS 사전 요청(preflight)이 생기지 않도록 JSON 문자열을 `text/plain`으로 전송합니다.
+아래 코드는 서버 런타임에서만 실행해야 합니다. 최초 이벤트에는 `anonymousId`를 생략할 수 있으며, 응답으로 받은 `anonymousId`와 `anonymousToken`은 서버가 사용자 세션에 연결해 보관합니다. 이후 요청에서는 두 값을 함께 보내야 합니다.
 
 ```javascript
-fetch(APP_CONFIG.APPS_SCRIPT_URL, {
+const response = await fetch(process.env.HONDIGIL_APPS_SCRIPT_URL, {
   method: 'POST',
-  headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+  headers: { 'Content-Type': 'application/json; charset=utf-8' },
   body: JSON.stringify({
+    ingestToken: process.env.HONDIGIL_APPS_SCRIPT_INGEST_TOKEN,
     schemaVersion: 1,
-    requestId: 'req_브라우저에서_생성한_UUID',
+    requestId: 'req_서버에서_생성한_UUID',
     eventType: 'course_viewed',
-    anonymousId: 'anon_브라우저에서_생성한_UUID',
     nickname: '혼디러',
     occurredAt: new Date().toISOString(),
     data: { courseId: 'course-aewol', page: 'course-detail' }
   })
 });
+const result = await response.json();
 ```
 
-`application/json`이나 사용자 정의 헤더를 추가하면 브라우저가 `OPTIONS` preflight를 보내 Apps Script 웹 앱에서 실패할 수 있습니다. 문제가 생기면 다음을 확인합니다.
+재전송 요청에는 다음 필드를 추가합니다.
+
+```javascript
+{
+  ingestToken: process.env.HONDIGIL_APPS_SCRIPT_INGEST_TOKEN,
+  anonymousId: storedAnonymousId,
+  anonymousToken: storedAnonymousToken
+}
+```
+
+문제가 생기면 다음을 확인합니다.
 
 - URL이 `/exec`로 끝나는 최신 배포 URL인지
-- 웹 앱 접근 권한이 현재 테스트 대상에게 열려 있는지
-- 요청의 `Content-Type`이 `text/plain;charset=utf-8`인지
-- 브라우저 개발자 도구의 Network와 Console에 리디렉션 또는 CORS 오류가 있는지
+- `setEventIngestToken` 실행 뒤 수집이 활성화되었는지
+- 서버 비밀 저장소의 수집 토큰이 설정 때 사용한 값과 같은지
+- 기존 익명 ID에 대응하는 `anonymousToken`을 함께 보냈는지
 
-운영 환경에서 브라우저/조직 정책 때문에 응답 읽기가 계속 차단되면 같은 도메인의 서버리스 프록시를 두는 방식이 더 안정적입니다. `mode: 'no-cors'`는 응답과 성공 여부를 읽을 수 없으므로 신뢰성 있는 운영 수집 해결책으로 간주하지 않습니다.
+`mode: 'no-cors'`나 정적 코드에 수집 토큰을 넣는 방식은 보안 해결책으로 간주하지 않습니다.
 
 ### 5. 중복과 재전송
 
 - 각 전송은 브라우저에서 만든 고유 `requestId`를 포함합니다.
 - 실패한 요청을 재시도할 때는 **새 ID를 만들지 말고 같은 `requestId`**를 사용합니다.
-- Apps Script는 `ScriptLock`을 잡은 상태에서 `request_id` 열을 확인하고 같은 요청을 한 번만 기록합니다.
+- Apps Script는 `ScriptLock`을 잡은 상태에서 `request_id`, 익명 ID, 정규화된 payload 해시를 모두 비교한 뒤 같은 요청만 중복으로 처리합니다.
 - URL이 없거나 네트워크가 실패해도 사용자 화면 흐름을 막지 않아야 합니다. 프런트엔드 대기열에 보관한 뒤 다음 접속 또는 온라인 복귀 때 다시 시도합니다.
 - Apps Script 또는 Sheets 할당량을 넘는 대규모 트래픽용 구조는 아닙니다.
 
-## 관리자 비밀번호 데모 설정
+## [폐기됨] Apps Script 관리자 비밀번호 데모 기록 — 실행 금지
 
 `Code.gs`는 비밀번호 평문을 코드나 시트에 저장하지 않고 Script Properties의 salt + SHA-256 해시로 확인하는 데모 구조를 제공합니다.
 
@@ -266,7 +283,7 @@ fetch(APP_CONFIG.APPS_SCRIPT_URL, {
 ## 아직 구현하지 않은 기능과 한계
 
 - 회원 계정, 소셜 로그인, 기기 간 기록 동기화는 없습니다.
-- 코스·맛집 데이터는 `index.html`과 `seed_demo`에 포함된 MVP 샘플이며 실시간 영업 정보가 아닙니다.
+- 코스·맛집 데이터는 `static/assets/js/data/`와 `seed_web_catalog`로 동기화되는 MVP 샘플이며 실시간 영업 정보가 아닙니다.
 - 지도는 외부 타일 네트워크가 필요하고 오프라인 지도는 제공하지 않습니다.
 - GPS는 브라우저와 기기에서 보고한 위치를 사용합니다. 실내, 절전 모드, 권한 설정에 따라 오차가 크며 부정 사용을 막는 강한 증명이 아닙니다.
 - 이동 경로를 계속 추적하거나 실제 이동 거리·칼로리를 계산하지 않습니다.
@@ -280,7 +297,7 @@ fetch(APP_CONFIG.APPS_SCRIPT_URL, {
 
 ## GitHub와 전달 ZIP
 
-GitHub 저장소에는 재현 가능한 소스만 올립니다. `README.md`, `BACKEND.md`, `.env.example`, `.python-version`, `requirements.txt`, `manage.py`, `config/`, `api/`, `index.html`, `Code.gs`와 마이그레이션은 포함합니다.
+GitHub 저장소에는 재현 가능한 소스만 올립니다. `README.md`, `BACKEND.md`, `.env.example`, `.python-version`, `requirements.txt`, `manage.py`, `config/`, `api/`, `index.html`, `static/`, `.nojekyll`, `Code.gs`와 마이그레이션은 포함합니다.
 
 다음 항목은 개발 PC에서 다시 만들거나 실행 중 생성되는 파일이므로 커밋하지 않습니다.
 
@@ -311,7 +328,7 @@ GitHub 저장소에는 재현 가능한 소스만 올립니다. `README.md`, `BA
 
 - [x] Python 3.14.6·Django 6.0.7 환경에서 Django 모델·API·삭제 범위·요청 제한 테스트 13개가 통과했다.
 - [x] 실제 개발 서버에서 익명 세션 생성 → 코스 시작 → 출발 위치 → 사진 메타데이터 → 도착 위치 → 완주 저장 → 사용자 삭제 흐름을 확인했다.
-- [x] `index.html`의 inline JavaScript 문법, Django 시스템 검사, 마이그레이션 누락과 Python 의존성 충돌이 없음을 확인했다.
+- [x] `static/assets/js/`의 ES 모듈 문법, Django 시스템 검사, 마이그레이션 누락과 Python 의존성 충돌이 없음을 확인했다.
 - [x] `Code.gs`를 JavaScript 문법으로 파싱했다.
 - [x] 정상 `course_viewed` 이벤트의 스키마 정규화를 확인했다.
 - [x] 허용 목록 밖 이벤트가 `EVENT_NOT_ALLOWED`로 거부되는 것을 확인했다.
@@ -374,17 +391,25 @@ GitHub 저장소에는 재현 가능한 소스만 올립니다. `README.md`, `BA
 - [ ] 관리자 비밀번호 성공·실패, 새로고침 후 세션 유지, 로그아웃을 각각 확인한다.
 - [ ] 관리자 통계에서 방문, 코스 시작, 완주, 위치/사진 성공률, 맛집 클릭이 예상 이벤트와 일치한다.
 
-### Apps Script 연동
+### 폐기된 Apps Script 정리
+
+- [ ] 기존 웹 앱 배포를 중지하고 수집 토큰·스크립트 URL을 폐기한다.
+- [ ] 기존 Sheets의 `latitude`, `longitude`, `accuracy_m`, `nickname`, `user_agent`, `destination_url` 데이터를 삭제한다.
+- [ ] 신규 이벤트는 Apps Script가 아니라 동의 기반 Django 수집 API로만 들어오는지 확인한다.
+
+### 레거시 Apps Script 연동 기록
 
 - [ ] URL이 비어 있고 전송이 꺼져 있어도 모든 로컬 기능이 정상 동작한다.
 - [ ] `doGet` 웹 앱 URL을 열면 `ok: true` JSON이 나온다.
+- [ ] 수집 토큰을 설정하지 않은 쓰기 요청이 `EVENT_INGEST_FORBIDDEN`으로 거부된다.
 - [ ] 정상 이벤트가 `Events` 시트의 올바른 열에 한 행으로 추가된다.
 - [ ] 같은 `requestId`를 두 번 보내도 행이 하나만 추가되고 두 번째 응답에 `duplicate: true`가 나온다.
+- [ ] 다른 익명 ID의 서명 토큰이나 다른 payload를 사용한 재전송이 거부된다.
 - [ ] 허용하지 않은 이벤트, 잘못된 좌표, 사진 원본 필드가 거부된다.
 - [ ] 네트워크 실패가 사용자 흐름을 막지 않고 요청이 대기열에 남는다.
 - [ ] 온라인 복귀 또는 다음 접속 시 같은 `requestId`로 재전송되고 성공 후 대기열에서 제거된다.
 - [ ] 동시 요청에서 시트 행이 섞이거나 중복되지 않는다.
-- [ ] `/exec` 최신 배포에서 CORS/리디렉션 오류 없이 응답을 읽는다.
+- [ ] 신뢰 가능한 서버에서 `/exec` 최신 배포의 JSON 응답을 읽는다.
 
 ### Django API 연동
 
@@ -408,7 +433,8 @@ GitHub 저장소에는 재현 가능한 소스만 올립니다. `README.md`, `BA
 
 ## 운영 메모
 
+- `Code.gs` 이벤트 수집은 폐기되었습니다. 신규 배포나 재활성화를 하지 않습니다.
 - Apps Script 성공 응답에도 본문 안의 `ok`와 `accepted`를 확인합니다. `ContentService` 응답은 애플리케이션 오류별 HTTP 상태 코드를 세밀하게 설정할 수 없어 `status` 값을 JSON에 함께 반환합니다.
 - 수집기는 요청 본문을 로그에 남기지 않고, 시트에 쓰기 전 사용자 문자열의 수식 시작 문자를 무력화합니다.
-- 서버가 익명 ID를 대신 만든 경우 응답의 `anonymousIdGenerated: true`와 `anonymousId`를 반환합니다. 정상 프런트엔드는 재시도와 기록 연결을 위해 브라우저에서 먼저 익명 ID를 만들고 보관하는 것이 좋습니다.
+- 서버가 익명 ID를 대신 만든 경우 응답의 `anonymousIdGenerated: true`, `anonymousId`, `anonymousToken`을 반환합니다. 신뢰 가능한 호출 서버는 재시도와 소유권 검증을 위해 ID와 토큰을 함께 보관합니다.
 - 대규모 운영으로 확장할 때는 인증, 데이터베이스, 비동기 이벤트 큐, 관측성, 삭제 API를 갖춘 백엔드로 이전하세요.

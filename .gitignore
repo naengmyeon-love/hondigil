@@ -8,6 +8,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.wrangler/
 
 # Django 런타임 산출물
 db.sqlite3
@@ -22,8 +23,12 @@ media/
 
 # 환경 변수와 비밀값
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+service-account*.json
 
 # 테스트와 커버리지
 .coverage

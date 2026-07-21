@@ -46,10 +46,16 @@ Copy-Item .env.example .env
 | SECRET_KEY | 세션과 서명에 사용하는 비밀값. 운영 환경에서는 길고 무작위인 새 값 사용 |
 | DEBUG | 로컬 개발은 True, 운영은 반드시 False |
 | ALLOWED_HOSTS | 요청을 허용할 호스트 이름·IP를 쉼표로 구분 |
+| PUBLIC_FRONTEND_URL | 운영 API 루트에서 리디렉션할 정적 프런트엔드 HTTPS 주소 |
 | CORS_ALLOWED_ORIGINS | 별도 출처에서 API를 호출할 프런트엔드 주소를 쉼표로 구분 |
 | CSRF_TRUSTED_ORIGINS | 신뢰할 쓰기 요청 출처를 스킴과 함께 쉼표로 구분 |
 | GPS_RADIUS_METERS | 출발·도착 위치 인증의 허용 반경(미터) |
-| EVENT_INGEST_THROTTLE_RATE | 공개 이벤트 수집 API의 IP별 요청 제한. 기본값은 `120/hour` |
+| EVENT_INGEST_THROTTLE_RATE | 세션 기반 이벤트 수집 API의 IP별 추가 요청 제한. 기본값은 `120/hour` |
+| API_WRITE_THROTTLE_RATE | 활동·프로필 쓰기 API 제한. 기본값은 `120/hour` |
+| TRUSTED_PROXY_COUNT | 신뢰할 역방향 프록시 hop 수. 로컬은 0, 현재 Render 구성은 1 |
+| ANALYTICS_RETENTION_DAYS | 이벤트·인증 시도 원본 보관 기간. 기본값은 180일 |
+| SESSION_COOKIE_AGE | 삭제·철회 권리를 유지할 일반 세션 수명. 운영값은 보관 기간 이상(현재 187일) |
+| ADMIN_SESSION_AGE | 관리자 세션 만료 시간(초). 기본값은 8시간 |
 | SESSION_COOKIE_SECURE | HTTPS에서만 세션 쿠키를 보낼지 여부 |
 | CSRF_COOKIE_SECURE | HTTPS에서만 CSRF 쿠키를 보낼지 여부 |
 
@@ -65,15 +71,16 @@ python -c "from django.core.management.utils import get_random_secret_key; print
 
 ~~~powershell
 python manage.py migrate
+python manage.py createcachetable
 ~~~
 
-코스 6개와 맛집 8개를 넣거나 최신 데모 값으로 갱신합니다.
+정적 웹 카탈로그의 코스 30개·맛집 30개와 코스-맛집 관계를 검증한 뒤 DB에 동기화합니다.
 
 ~~~powershell
-python manage.py seed_demo
+python manage.py seed_web_catalog
 ~~~
 
-seed_demo는 slug를 기준으로 update_or_create하고 맛집과 코스 관계를 다시 설정하므로 반복 실행해도 데모 개수가 늘어나지 않습니다. 기존 사용자와 활동 기록은 삭제하지 않습니다.
+`seed_web_catalog`는 JavaScript를 실행하지 않는 제한된 리터럴 파서로 파일 크기·중첩·좌표·외래키·중복을 검증하고 하나라도 잘못되면 트랜잭션 전체를 취소합니다. 반복 실행해도 개수가 늘지 않으며 기존 사용자와 활동 기록은 삭제하지 않습니다. 운영 빌드는 `--deactivate-missing`으로 웹 카탈로그에서 빠진 항목만 비활성화합니다.
 
 관리자 페이지(/admin/)에 로그인할 계정이 필요하면 슈퍼유저를 생성합니다.
 
@@ -136,6 +143,7 @@ python manage.py check --deploy
 | 메서드·경로 | 용도 |
 | --- | --- |
 | GET bootstrap/ | 초기 데이터 조회와 csrftoken 쿠키 발급 |
+| POST analytics/session/ | 선택 동의용 별도 익명 분석 프로필·동의 epoch 생성 |
 | POST session/anonymous/ | 닉네임으로 익명 세션 시작 또는 갱신 |
 | GET, PATCH, DELETE me/ | 현재 프로필 조회·수정·삭제 |
 | DELETE me/nickname/ | 닉네임 초기화 |
@@ -152,14 +160,17 @@ python manage.py check --deploy
 | GET, DELETE completions/ | 완주 목록 조회·전체 삭제 |
 | GET completions/<uuid>/ | 완주 상세 조회 |
 | GET me/summary/ | 내 활동 요약 조회 |
-| POST events/ | 기존 Apps Script 형식의 이벤트 한 건 수집 |
+| POST events/ | 현재 익명 세션 소유자의 이벤트 한 건 수집(CSRF·JSON 전용) |
+| POST events/batch/ | 이벤트 최대 20개를 항목별 ACK와 함께 수집 |
+| DELETE me/analytics/ | 기존 통계 삭제 후 동의를 유지하고 새 epoch 발급 |
+| DELETE me/analytics/?withdraw=1 | 기존 통계 삭제와 동의 철회 |
 | GET events/health/, GET health/ | 상태 확인 |
 
 쓰기 API의 JSON 필드는 프런트엔드 호환을 위해 camelCase를 사용합니다. 예를 들어 활동 시작 요청은 {"courseId":"saryeoni"} 형식입니다.
 
 ## 7. PowerShell API·CSRF 예제
 
-Django 세션을 사용하는 POST, PATCH, DELETE 요청은 같은 쿠키 세션과 X-CSRFToken 헤더를 함께 보내야 합니다. 먼저 bootstrap을 호출해 CSRF 쿠키를 받습니다.
+Django 세션을 사용하는 모든 POST, PATCH, DELETE 요청은 이벤트 수집을 포함해 같은 쿠키 세션과 X-CSRFToken 헤더를 함께 보내야 합니다. 먼저 bootstrap을 호출해 CSRF 쿠키를 받습니다.
 
 ~~~powershell
 $apiBase = "http://127.0.0.1:8000/api/v1"
@@ -238,13 +249,24 @@ Invoke-RestMethod @locationParams
 
 - DEBUG=False로 설정하고 SECRET_KEY를 별도의 비밀 저장소에서 주입합니다.
 - ALLOWED_HOSTS, CORS_ALLOWED_ORIGINS, CSRF_TRUSTED_ORIGINS를 실제 도메인만 허용하도록 좁힙니다.
-- HTTPS를 적용한 뒤 SESSION_COOKIE_SECURE=True와 CSRF_COOKIE_SECURE=True를 사용합니다.
+- HTTPS를 적용한 뒤 SESSION_COOKIE_SECURE=True와 CSRF_COOKIE_SECURE=True를 사용합니다. 운영 DB 연결은 `sslmode=require`가 강제됩니다.
 - python manage.py collectstatic --noinput으로 정적 파일을 수집하고 staticfiles 디렉터리는 배포 산출물로 관리합니다.
 - Django runserver는 개발용입니다. 운영에서는 역방향 프록시와 적절한 WSGI/ASGI 서버를 사용합니다.
 - SQLite는 로컬·소규모 검증용으로 사용하고, 운영 트래픽과 동시 쓰기 요구에 맞는 데이터베이스와 백업 정책을 준비합니다.
 - GPS와 사진 메타데이터는 개인정보가 될 수 있으므로 접근 통제, 보관 기간, 삭제 절차, 로그 마스킹을 점검합니다.
 - API 요청 제한, 인증 시도 제한, 오류 모니터링과 정기 백업을 추가합니다.
-- 배포 전에 migrate, seed_demo, test, check --deploy를 순서대로 확인합니다.
+- 관리자 KPI는 `/admin/analytics/`에서 확인하며 직원 계정에 전용 `api.view_analytics_dashboard` 권한을 부여합니다. 원본 이벤트 admin은 superuser만 접근합니다. 관리자 계정에는 호스팅 계층의 MFA·SSO·IP 제한을 함께 적용하는 것이 좋습니다.
+- `render.yaml`의 일일 cron 또는 `python manage.py purge_analytics`를 매일 실행하고 PostgreSQL 백업·스냅샷도 180일 보관 한도를 넘지 않게 설정합니다. Render cron은 유료 서비스이므로 생성 전에 비용을 확인합니다.
+- 레거시 Apps Script 배포를 중지하고 토큰과 URL을 폐기하며 기존 Sheets의 정밀 위치·닉네임·User-Agent·목적지 URL 열을 삭제합니다.
+- 배포 전에 migrate, createcachetable, seed_web_catalog, test, check --deploy를 순서대로 확인합니다.
+
+### 분석 데이터 보관 정리
+
+~~~powershell
+python manage.py purge_analytics
+~~~
+
+이 명령은 보관 기간이 지난 이벤트와 위치 인증 시도, 만료 세션, 더 이상 제품 기록과 연결되지 않은 빈 익명 프로필을 삭제합니다. 운영 스케줄러에서 하루 한 번 실행하세요.
 
 ## 9. GitHub와 전달 파일
 
@@ -252,14 +274,14 @@ GitHub에는 실행 환경이 아니라 재현 가능한 소스를 커밋합니�
 
 - `manage.py`, `config/`, `api/`와 마이그레이션
 - `requirements.txt`, `.python-version`, `.env.example`
-- `index.html`, `Code.gs`, `README.md`, `BACKEND.md`
+- `index.html`, `_headers`, `static/`, `render.yaml`, `Code.gs`, `README.md`, `BACKEND.md`
 
 다음 항목은 커밋하지 않습니다.
 
 - `.venv/`, `venv/`, `env/`
 - 실제 비밀값이 들어 있는 `.env`
 - `db.sqlite3`, `db.sqlite3-journal`
-- `__pycache__/`, 테스트·커버리지 캐시, 로그, `media/`, 생성된 `staticfiles/`
+- `__pycache__/`, `.wrangler/`, 테스트·커버리지 캐시, 로그, `media/`, 생성된 `staticfiles/`
 - `hondigil-*.zip` 같은 전달용 압축 파일
 
 현재 `.gitignore`는 가상환경, `.env`, SQLite DB, 캐시와 생성 정적 파일을 제외합니다. ZIP은 사용자가 별도로 받을 전달물이므로 `git add -A`로 함께 올리지 말고, 커밋 전에 `git status --short`로 포함 목록을 확인합니다. 전달 ZIP에도 `.git/`, 가상환경, 실제 `.env`, DB, 캐시, 업로드·로그, 기존 ZIP과 생성 중인 ZIP 자체를 넣지 않습니다.
