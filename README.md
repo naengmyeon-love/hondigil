@@ -13,10 +13,9 @@
 | `index.html` | 공통 문서 구조와 정적 자원 경로만 담은 GitHub Pages 진입점 |
 | `static/assets/css/styles.css` | 반응형 레이아웃과 전체 UI 스타일 |
 | `static/assets/js/app.js` | 화면 렌더링, 상태, 지도, GPS와 사용자 이벤트 진입점 |
-| `static/assets/js/core/geo.js` | 경로 디코딩, 거리 계산과 경로 길이 보정 유틸리티 |
+| `static/assets/js/core/geo.js` | 경로 거리와 주변 장소까지의 거리 계산 |
 | `static/assets/js/data/navigation.js` | 공통 내비게이션 항목 |
-| `static/assets/js/data/courses.js` | 코스 메타데이터와 기본 좌표 |
-| `static/assets/js/data/route-shapes.js` | OpenStreetMap 보행 경로 인코딩 데이터 |
+| `static/assets/js/data/courses.js` | 코스 메타데이터와 지도·API가 공유하는 OpenStreetMap 보행 경로 좌표 |
 | `static/assets/js/data/restaurants.js` | 코스 주변 식당과 실제 지도 좌표 데이터 |
 | `static/assets/js/data/legal.js` | 이용약관, 개인정보와 위치정보 안내 문구 |
 | `static/assets/` | 혼디길 전용 제주 이미지와 정적 프런트엔드 자원 |

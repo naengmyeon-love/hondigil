@@ -1,10 +1,9 @@
 import { navItems } from './data/navigation.js?v=20260721-3';
-import { courses } from './data/courses.js?v=20260721-4';
-import { routeShapes } from './data/route-shapes.js?v=20260721-3';
+import { courses } from './data/courses.js?v=20261128-1';
 import { restaurants } from './data/restaurants.js?v=20260721-3';
 import { nearbyPlaces } from './data/nearby-places.js?v=20260721-3';
 import { legalDocuments } from './data/legal.js?v=20260721-5';
-import { decodeRouteShape, geoDistanceKm, pointToRouteDistanceKm, routeDistanceKm, routeToDistance } from './core/geo.js?v=20260721-3';
+import { geoDistanceKm, pointToRouteDistanceKm, routeDistanceKm } from './core/geo.js?v=20261128-1';
 import { createAnalyticsJourneyId, deleteAnalyticsData, hasAnalyticsConsent, hasPendingAnalyticsWithdrawal, initAnalytics, setAnalyticsConsent, track } from './core/analytics.js?v=20260721-5';
 (function(){
   'use strict';
@@ -75,20 +74,12 @@ import { createAnalyticsJourneyId, deleteAnalyticsData, hasAnalyticsConsent, has
   function esc(value){return String(value==null?'':value).replace(/[&<>'"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c];});}
   function fmtKm(n){return (Math.round(Number(n||0)*10)/10).toFixed(1)+'km';}
   function fmtTime(sec){sec=Math.max(0,Math.floor(sec||0));var m=Math.floor(sec/60),s=sec%60;return (m<10?'0':'')+m+':'+(s<10?'0':'')+s;}
-  function prepareCourseRoutes(){
-    courses.forEach(function(course){
-      var target=Number(course.distance),encoded=routeShapes[course.id],base=encoded?decodeRouteShape(encoded):course.coords;
-      if(!Array.isArray(base)||base.length<2)return;
-      var baseDistance=routeDistanceKm(base);
-      course.turnaround=base[base.length-1].slice();
-      course.coords=routeToDistance(base,target);
-      course.mapDistance=routeDistanceKm(course.coords);
-      course.distance=Math.round(course.mapDistance*10)/10;
-      course.minDistance=Math.round(course.distance*.8*10)/10;
-      course.routeNote=target>baseDistance+.05?'보행로·반환 구간 포함':'OpenStreetMap 보행로 기준';
-    });
-  }
-  prepareCourseRoutes();
+  courses.forEach(function(course){
+    course.mapDistance=routeDistanceKm(course.coords);
+    var first=course.coords[0],last=course.coords[course.coords.length-1];
+    course.returnsToStart=first[0]===last[0]&&first[1]===last[1];
+    course.routeNote=course.returnsToStart?'보행로 · 출발지 복귀':'보행로 · 편도';
+  });
   function courseById(id){return courses.filter(function(c){return c.id===id;})[0]||null;}
   function restaurantById(id){return restaurants.filter(function(r){return r.id===id;})[0]||null;}
   function nearbyPlaceById(id){return nearbyPlaces.filter(function(place){return place.id===id;})[0]||null;}
@@ -171,7 +162,7 @@ import { createAnalyticsJourneyId, deleteAnalyticsData, hasAnalyticsConsent, has
     if(ui.nearbyCourseId!==c.id){ui.nearbyCourseId=c.id;ui.nearbyType='restaurant';}
     ui.mapCourse=c;
     setTimeout(function(){initMap(c);},30);
-    return backRow('코스 목록')+'<section><p class="eyebrow">'+c.region+' · '+c.type+'</p><h1>'+esc(c.name)+'</h1><div class="pills"><span class="pill orange">'+fmtKm(c.distance)+'</span><span class="pill">약 '+c.duration+'분</span><span class="pill green">'+c.difficulty+'</span><span class="pill sea">'+c.env+'</span></div></section><section class="map-shell" aria-label="'+esc(c.name)+' 경로와 주변 장소 지도"><div class="map-canvas" id="map-main"></div><div class="map-fallback" id="mapFallback"><svg viewBox="0 0 320 180" aria-hidden="true"><path class="route-line" d="M25,145 C65,108 83,129 120,92 S180,52 206,79 S260,45 297,25"/><circle cx="25" cy="145" r="10" fill="#3e7751"/><circle cx="297" cy="25" r="10" fill="#e85d24"/></svg><div class="fallback-note">지도 연결을 확인하고 있어요. 경로 정보와 활동 체험은 그대로 이용할 수 있어요.</div></div><div class="map-topbar"><div class="map-summary"><strong>'+esc(c.name)+' · '+fmtKm(c.mapDistance)+'</strong><span>'+esc(c.start)+' 출발 · '+esc(c.routeNote)+'</span></div><div class="map-tools"><button class="map-tool" data-action="fit-map" aria-label="전체 경로와 주변 장소 보기" title="전체 경로와 주변 장소 보기">⌖</button></div></div><div class="map-legend" aria-label="지도 범례"><span class="legend-item"><i class="legend-dot" style="background:#3e7751"></i>출발</span><span class="legend-item"><i class="legend-line"></i>코스</span><span class="legend-item"><i class="legend-dot" style="background:#e85d24"></i>종료</span><span class="legend-item"><i class="legend-place legend-place-restaurant">🍚</i>식당</span><span class="legend-item"><i class="legend-place legend-place-cafe">☕</i>카페</span><span class="legend-item"><i class="legend-place legend-place-parking">🅿️</i>주차장</span><span class="legend-item"><i class="legend-place legend-place-stay">🛏️</i>숙박</span><span class="legend-item"><i class="legend-place legend-place-shop">🎁</i>소품샵</span><span class="legend-item"><i class="legend-place legend-place-museum">🎨</i>미술관</span><span class="legend-item"><i class="legend-place legend-place-bookstore">📚</i>독립서점</span></div></section><div class="detail-grid"><section class="card card-pad"><h2>코스 한눈에 보기</h2><p class="muted">'+esc(c.desc)+'</p><div class="info-list">'+info('출발',c.start)+info('도착',c.end)+info('지도 경로',fmtKm(c.mapDistance))+info('경로 방식',c.routeNote)+info('주차',c.parking?'가능':'현장 확인')+info('화장실',c.toilet?'있음':'현장 확인')+info('편의점',c.store?'주변 있음':'미리 준비')+info('반려동물',c.pet)+info('추천 시간',c.best)+info('야간',c.night)+'</div><div class="warning-box"><strong>날씨 주의</strong><br>'+esc(c.weather)+'</div><div class="warning-box"><strong>안전 안내</strong><br>'+esc(c.safety)+'</div></section>'+nearbySection(c)+'</div><div class="sticky-action"><div class="btn-row"><button class="btn btn-secondary" data-start-real="'+c.id+'">📍 실제 GPS로 시작</button><button class="btn btn-primary" data-start-demo="'+c.id+'">▶ 데모로 체험</button></div></div>'+sampleNotice();
+    return backRow('코스 목록')+'<section><p class="eyebrow">'+c.region+' · '+c.type+'</p><h1>'+esc(c.name)+'</h1><div class="pills"><span class="pill orange">'+fmtKm(c.distance)+'</span><span class="pill">약 '+c.duration+'분</span><span class="pill green">'+c.difficulty+'</span><span class="pill sea">'+c.env+'</span></div></section><section class="map-shell" aria-label="'+esc(c.name)+' 경로와 주변 장소 지도"><div class="map-canvas" id="map-main"></div><div class="map-fallback" id="mapFallback"><div class="fallback-note">지도를 불러오는 중이에요. 출발·도착 지점과 거리는 아래에서 확인할 수 있어요.</div></div><div class="map-topbar"><div class="map-summary"><strong>'+esc(c.name)+' · '+fmtKm(c.mapDistance)+'</strong><span>'+esc(c.start)+' 출발 · '+esc(c.routeNote)+'</span></div><div class="map-tools"><button class="map-tool" data-action="fit-map" aria-label="전체 경로와 주변 장소 보기" title="전체 경로와 주변 장소 보기">⌖</button></div></div><div class="map-legend" aria-label="지도 범례"><span class="legend-item"><i class="legend-dot" style="background:#3e7751"></i>출발</span><span class="legend-item"><i class="legend-line"></i>코스</span><span class="legend-item"><i class="legend-dot" style="background:#e85d24"></i>종료</span><span class="legend-item"><i class="legend-place legend-place-restaurant">🍚</i>식당</span><span class="legend-item"><i class="legend-place legend-place-cafe">☕</i>카페</span><span class="legend-item"><i class="legend-place legend-place-parking">🅿️</i>주차장</span><span class="legend-item"><i class="legend-place legend-place-stay">🛏️</i>숙박</span><span class="legend-item"><i class="legend-place legend-place-shop">🎁</i>소품샵</span><span class="legend-item"><i class="legend-place legend-place-museum">🎨</i>미술관</span><span class="legend-item"><i class="legend-place legend-place-bookstore">📚</i>독립서점</span></div></section><div class="detail-grid"><section class="card card-pad"><h2>코스 한눈에 보기</h2><p class="muted">'+esc(c.desc)+'</p><div class="info-list">'+info('출발',c.start)+info('도착',c.end)+info('지도 경로',fmtKm(c.mapDistance))+info('경로 방식',c.routeNote)+info('주차',c.parking?'가능':'현장 확인')+info('화장실',c.toilet?'있음':'현장 확인')+info('편의점',c.store?'주변 있음':'미리 준비')+info('반려동물',c.pet)+info('추천 시간',c.best)+info('야간',c.night)+'</div><div class="warning-box"><strong>날씨 주의</strong><br>'+esc(c.weather)+'</div><div class="warning-box"><strong>안전 안내</strong><br>'+esc(c.safety)+'</div></section>'+nearbySection(c)+'</div><div class="sticky-action"><div class="btn-row"><button class="btn btn-secondary" data-start-real="'+c.id+'">📍 실제 GPS로 시작</button><button class="btn btn-primary" data-start-demo="'+c.id+'">▶ 데모로 체험</button></div></div>'+sampleNotice();
   }
   function info(label,value){return '<div class="info-item"><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>';}
   function initMap(c){
@@ -180,7 +171,7 @@ import { createAnalyticsJourneyId, deleteAnalyticsData, hasAnalyticsConsent, has
     if(ui.leafletLoading)return;
     ui.leafletLoading=true;var s=document.createElement('script');s.src='./static/vendor/leaflet/leaflet.js?v=1.9.4';
     s.onload=function(){ui.leafletLoading=false;if(ui.mapCourse&&document.getElementById('map-main'))drawLeaflet(ui.mapCourse);};
-    s.onerror=function(){ui.leafletLoading=false;toast('지도 연결이 어려워 대체 경로를 표시했어요.');};document.head.appendChild(s);
+    s.onerror=function(){ui.leafletLoading=false;var note=document.querySelector('#mapFallback .fallback-note');if(note)note.textContent='지도를 불러오지 못했어요. 아래에서 코스 정보를 확인해 주세요.';};document.head.appendChild(s);
   }
   function mapPlaceIcon(type){var meta=nearbyTypes[type];return window.L.divIcon({className:'place-map-icon place-map-icon-'+type,html:meta.icon,iconSize:[34,34],iconAnchor:[17,17],popupAnchor:[0,-16]});}
   function nearbyPlacePopup(place){return '<div class="place-popup"><strong>'+esc(place.name)+'</strong><span>'+esc(place.category)+' · '+esc(place.travel)+'</span><span class="place-popup-note">'+esc(place.detail)+'</span><a target="_blank" rel="noopener noreferrer" href="'+esc(place.osmUrl)+'">정확한 위치 보기 ↗</a></div>';}
@@ -190,10 +181,13 @@ import { createAnalyticsJourneyId, deleteAnalyticsData, hasAnalyticsConsent, has
     try{
       ui.map=window.L.map(el,{zoomControl:false,attributionControl:true,scrollWheelZoom:true,doubleClickZoom:true,touchZoom:true,boxZoom:true,keyboard:true,tap:true});
       window.L.control.zoom({position:'bottomright',zoomInTitle:'지도 확대',zoomOutTitle:'지도 축소'}).addTo(ui.map);
-      window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(ui.map);
-      var line=window.L.polyline(c.coords,{color:'#e85d24',weight:6,opacity:.95,lineCap:'round'}).addTo(ui.map);
-      window.L.circleMarker(c.coords[0],{radius:9,color:'#fff',weight:3,fillColor:'#3e7751',fillOpacity:1}).addTo(ui.map).bindPopup('<strong>출발</strong><br>'+esc(c.start));
-      window.L.circleMarker(c.coords[c.coords.length-1],{radius:9,color:'#fff',weight:3,fillColor:'#e85d24',fillOpacity:1}).addTo(ui.map).bindPopup('<strong>코스 종료</strong><br>'+esc(c.end)+'<br>'+fmtKm(c.mapDistance));
+      window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(ui.map);
+      var line=window.L.polyline(c.coords,{color:'#e85d24',weight:6,opacity:.95,lineCap:'round',smoothFactor:0}).addTo(ui.map);
+      var startTitle=c.returnsToStart?'출발 · 도착':'출발';
+      window.L.circleMarker(c.coords[0],{radius:9,color:'#fff',weight:3,fillColor:'#3e7751',fillOpacity:1}).addTo(ui.map).bindPopup('<strong>'+startTitle+'</strong><br>'+esc(c.start));
+      if(!c.returnsToStart){
+        window.L.circleMarker(c.coords[c.coords.length-1],{radius:9,color:'#fff',weight:3,fillColor:'#e85d24',fillOpacity:1}).addTo(ui.map).bindPopup('<strong>코스 종료</strong><br>'+esc(c.end)+'<br>'+fmtKm(c.mapDistance));
+      }
       var placeIcons={};Object.keys(nearbyTypes).forEach(function(type){placeIcons[type]=mapPlaceIcon(type);});
       ui.mapBounds=line.getBounds();
       nearbyRestaurants(c).forEach(function(restaurant){
